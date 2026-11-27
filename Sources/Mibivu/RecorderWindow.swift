@@ -1,0 +1,577 @@
+import AppKit
+import RecorderCore
+
+@MainActor
+final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    private let recorder: RecorderController
+    private var historySheet: HistorySheet?
+    private let chart = TimelineView()
+    private let search = NSSearchField()
+    private let appTable = NSTableView()
+    private let processes = NSTableView()
+    private let stages = NSTableView()
+    private let title = label("选择一个应用", size: 26, weight: .semibold)
+    private let subtitle = label("可附加到当前进程，也可从应用启动时录制。", size: 12, color: .secondaryLabelColor)
+    private let targetIcon = NSImageView()
+    private let captureButton = NSButton(title: "开始录制", target: nil, action: nil)
+    private let historyButton = NSButton(title: "录制历史…", target: nil, action: nil)
+    private let openButton = NSButton(title: "打开 .app 并录制…", target: nil, action: nil)
+    private let markerButton = NSButton(title: "标记阶段", target: nil, action: nil)
+    private let exportButton = NSButton(title: "导出", target: nil, action: nil)
+    private let status = label("等待录制", size: 11, weight: .medium, color: .secondaryLabelColor)
+    private let time = label("00:00", size: 13, weight: .semibold, monospaced: true)
+    private let ownUsage = label("录制器  —", size: 11, color: .secondaryLabelColor, monospaced: true)
+    private let coverage = label("WebKit 归属将在录制后显示", size: 11, color: .secondaryLabelColor)
+    private let baseline = label("标记「回到空闲」可比较各轮基线", size: 11, color: .secondaryLabelColor)
+    private let appCount = label("", size: 11, color: .secondaryLabelColor)
+    private let memoryStat = StatView("应用 Footprint", detail: "已确认进程")
+    private let peakStat = StatView("录制峰值", detail: "采样中的最大值")
+    private let webStat = StatView("WebKit Footprint", detail: "已确认归属")
+    private let cpuStat = StatView("应用 CPU", detail: "单核为 100%")
+    private var filteredApps: [NSRunningApplication] = []
+    private var processRows: [ProcessSample] = []
+    private var eventRows: [RecordingEvent] = []
+    private var updatingSelection = false
+    private var displayedRecordingID: UUID?
+
+    init(history: RecordingHistory = RecordingHistory()) {
+        recorder = RecorderController(history: history)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1150, height: 800),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "Mibivu"
+        window.minSize = .init(width: 1010, height: 660)
+        window.isReleasedWhenClosed = false
+        window.acceptsMouseMovedEvents = true
+        window.center()
+        window.setFrameAutosaveName("Mibivu.workspace")
+        window.contentView = makeContent()
+        recorder.onApps = { [weak self] in self?.reloadApps() }
+        recorder.onUpdate = { [weak self] in self?.publish() }
+        recorder.onHistoryChange = { [weak self] in self?.historySheet?.refresh() }
+        recorder.watchApplications()
+        publish()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func dispose() { recorder.dispose() }
+    var needsHistoryFlush: Bool { recorder.needsHistoryFlush }
+    func finishForTermination() async -> Bool { await recorder.finishForTermination() }
+
+    private func makeContent() -> NSView {
+        let root = NSView()
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        let sidebar = makeSidebar()
+        let divider = NSBox()
+        divider.boxType = .separator
+        let content = makeWorkspace()
+        for view in [sidebar, divider, content] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: 237),
+            divider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: root.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            content.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.topAnchor.constraint(equalTo: root.topAnchor),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
+        return root
+    }
+
+    private func makeSidebar() -> NSView {
+        let panel = NSVisualEffectView()
+        panel.blendingMode = .withinWindow
+        panel.material = .sidebar
+        panel.state = .followsWindowActiveState
+
+        let brandIcon = Bundle.main.url(forResource: "BrandMark", withExtension: "png").flatMap(NSImage.init(contentsOf:))
+        let logo = NSImageView(image: brandIcon ?? NSApp.applicationIconImage)
+        logo.imageScaling = .scaleProportionallyUpOrDown
+        logo.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        logo.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        let wordmark = stack([label("Mibivu", size: 20, weight: .bold),
+                              label("单应用性能录制器", size: 11, color: .secondaryLabelColor)], spacing: 2)
+        let brand = horizontal([logo, wordmark], spacing: 7)
+        search.placeholderString = "搜索正在运行的应用"
+        search.delegate = self
+        search.sendsSearchStringImmediately = true
+        let refresh = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新应用列表") ?? NSImage(),
+                               target: self, action: #selector(refreshApps))
+        refresh.bezelStyle = .accessoryBarAction
+        let section = horizontal([label("运行中的 App", size: 12, weight: .semibold), spacer(), refresh], spacing: 5)
+
+        configure(appTable, columns: [("app", "", 185)], headers: false)
+        appTable.rowHeight = 44
+        appTable.backgroundColor = .clear
+        let list = scroll(table: appTable, height: nil)
+        list.drawsBackground = false
+        makeButton(openButton, action: #selector(openApp))
+        openButton.toolTip = "选择已退出的 .app 时，会先记录启动请求"
+
+        makeButton(historyButton, action: #selector(showHistory))
+        historyButton.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+        historyButton.imagePosition = .imageLeading
+        let bottom = stack([historyButton, openButton], spacing: 6)
+        stretchHorizontally(bottom)
+        let content = stack([brand, search, section, list, appCount, bottom], spacing: 13)
+        stretchHorizontally(content)
+        panel.pin(content, inset: 16)
+        return panel
+    }
+
+    private func makeWorkspace() -> NSView {
+        let pane = NSScrollView()
+        pane.drawsBackground = false
+        pane.hasVerticalScroller = true
+        pane.autohidesScrollers = true
+        let document = FlippedView()
+        pane.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
+
+        targetIcon.imageScaling = .scaleProportionallyUpOrDown
+        targetIcon.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        targetIcon.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        title.lineBreakMode = .byTruncatingTail
+        subtitle.lineBreakMode = .byTruncatingMiddle
+        let identification = horizontal([targetIcon, stack([title, subtitle], spacing: 4)], spacing: 11)
+        makeButton(captureButton, action: #selector(toggleCapture))
+        captureButton.keyEquivalent = "\r"
+        captureButton.bezelColor = NSColor(srgbRed: 0.06, green: 0.40, blue: 0.35, alpha: 1)
+        makeButton(markerButton, action: #selector(showMarkers))
+        makeButton(exportButton, action: #selector(showExport))
+        let header = horizontal([identification, spacer(), markerButton, exportButton, captureButton], spacing: 7)
+
+        let statusRow = horizontal([time, status, spacer(), ownUsage], spacing: 10)
+        let stats = horizontal([memoryStat, peakStat, webStat, cpuStat], spacing: 11)
+        stats.distribution = .fillEqually
+        stats.alignment = .height
+        stats.heightAnchor.constraint(equalToConstant: 88).isActive = true
+
+        let mode = NSSegmentedControl(labels: ["Footprint", "RSS"], trackingMode: .selectOne, target: self, action: #selector(switchMetric(_:)))
+        mode.selectedSegment = 0
+        mode.toolTip = "Footprint 为进程内存负担。RSS 包含进程间共享驻留页。"
+        let graphHeader = horizontal([label("内存时间线", size: 15, weight: .semibold), spacer(), mode], spacing: 10)
+        chart.recorder = recorder
+        chart.heightAnchor.constraint(equalToConstant: 224).isActive = true
+        chart.setAccessibilityLabel("内存时间线，显示已确认总量、主进程和 WebKit")
+        let legends = horizontal([legend("总量", symbol: "minus", color: TimelineView.totalColor),
+                                  legend("主进程", symbol: "minus", color: TimelineView.mainColor),
+                                  legend("WebKit", symbol: "minus", color: TimelineView.webColor),
+                                  spacer(), coverage], spacing: 12)
+        let graph = stack([graphHeader, chart, legends], spacing: 9)
+        stretchHorizontally(graph)
+
+        configure(processes, columns: [("process", "进程", 116), ("pid", "PID", 49), ("source", "归属依据", 65),
+                                        ("footprint", "Footprint", 76), ("rss", "RSS", 79)])
+        configure(stages, columns: [("time", "时间", 51), ("event", "事件", 156)])
+        let detail = stack([label("已确认的进程", size: 14, weight: .semibold), scroll(table: processes, height: 127)], spacing: 7)
+        let markers = stack([label("录制事件", size: 14, weight: .semibold), scroll(table: stages, height: 127)], spacing: 7)
+        stretchHorizontally(detail)
+        stretchHorizontally(markers)
+        let detailPanel = boxed(detail, inset: 10)
+        let markerPanel = boxed(markers, inset: 10)
+        markerPanel.widthAnchor.constraint(equalToConstant: 231).isActive = true
+        let tables = horizontal([detailPanel, markerPanel], spacing: 11)
+        detailPanel.widthAnchor.constraint(equalTo: tables.widthAnchor, constant: -242).isActive = true
+        tables.alignment = .top
+
+        let workspace = stack([header, statusRow, stats, graph, tables, baseline], spacing: 13)
+        stretchHorizontally(workspace)
+        document.pin(workspace, inset: 21)
+        return pane
+    }
+
+    private func configure(_ table: NSTableView, columns: [(String, String, CGFloat)], headers: Bool = true) {
+        table.delegate = self
+        table.dataSource = self
+        table.rowHeight = 27
+        table.usesAlternatingRowBackgroundColors = headers
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.style = headers ? .inset : .sourceList
+        table.allowsColumnReordering = false
+        table.allowsColumnSelection = false
+        if !headers { table.headerView = nil }
+        for (name, title, width) in columns {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(name))
+            column.title = title
+            column.minWidth = name == "process" || name == "event" ? 100 : width
+            column.width = width
+            column.resizingMask = name == "process" || name == "event" || name == "app" ? [.autoresizingMask] : []
+            table.addTableColumn(column)
+        }
+        if table === processes { table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle }
+    }
+
+    private func scroll(table: NSTableView, height: CGFloat?) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.documentView = table
+        if let height { scroll.heightAnchor.constraint(equalToConstant: height).isActive = true }
+        return scroll
+    }
+
+    private func reloadApps() {
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        filteredApps = recorder.apps.filter { app in
+            query.isEmpty || (app.localizedName ?? "").localizedCaseInsensitiveContains(query) ||
+                (app.bundleIdentifier ?? "").localizedCaseInsensitiveContains(query) ||
+                String(app.processIdentifier).contains(query)
+        }
+        updatingSelection = true
+        appTable.reloadData()
+        if let row = filteredApps.firstIndex(where: { $0.processIdentifier == recorder.selectedApp?.processIdentifier }) {
+            appTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        } else {
+            appTable.deselectAll(nil)
+        }
+        updatingSelection = false
+        appCount.stringValue = "\(filteredApps.count) 个应用"
+    }
+
+    private func publish() {
+        if displayedRecordingID != recorder.recordingID {
+            displayedRecordingID = recorder.recordingID
+            chart.clearHover()
+        }
+        let recording = recorder.recording
+        let selected = recorder.selectedApp
+        let displayed = recording?.target
+        title.stringValue = displayed?.name ?? selected?.localizedName ?? "选择一个应用"
+        if let pid = displayed?.process.key.pid ?? selected?.processIdentifier {
+            subtitle.stringValue = "PID \(pid)  ·  \(displayed?.bundleIdentifier ?? selected?.bundleIdentifier ?? "本地应用")"
+            if let displayed, displayed.process.key.pid != selected?.processIdentifier {
+                if targetIcon.toolTip != displayed.bundlePath {
+                    targetIcon.image = NSWorkspace.shared.icon(forFile: displayed.bundlePath)
+                    targetIcon.toolTip = displayed.bundlePath
+                }
+            } else {
+                targetIcon.image = selected?.icon
+                targetIcon.toolTip = selected?.bundleURL?.path
+            }
+        } else {
+            subtitle.stringValue = "附加到当前进程，或从应用启动时录制。"
+            targetIcon.image = NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
+            targetIcon.contentTintColor = .tertiaryLabelColor
+        }
+
+        let canChoose = !recorder.active && !recorder.opening
+        appTable.isEnabled = canChoose
+        openButton.isEnabled = recorder.canReplaceRecording
+        captureButton.isEnabled = recorder.active || (recorder.canReplaceRecording && selected != nil)
+        captureButton.title = recorder.active ? "停止录制" : recording == nil ? "开始录制" : "录制所选应用"
+        markerButton.isEnabled = recorder.active
+        exportButton.isEnabled = recorder.hasSamples
+        historySheet?.setActions(canOpen: recorder.canReplaceRecording,
+                                 canRetry: recorder.historySaveFailed)
+        let clock = Format.time(recorder.elapsed)
+        if time.stringValue != clock { time.stringValue = clock }
+        if recorder.active {
+            status.stringValue = "●  \(recorder.status)"
+            status.textColor = NSColor(srgbRed: 0.76, green: 0.27, blue: 0.23, alpha: 1)
+        } else {
+            status.stringValue = recorder.status
+            status.textColor = .secondaryLabelColor
+        }
+
+        let frame = recorder.latest
+        memoryStat.value.stringValue = Format.memory(frame?.footprintBytes)
+        peakStat.value.stringValue = Format.memory(recording?.peakFootprint)
+        webStat.value.stringValue = Format.memory(frame?.webFootprintBytes)
+        cpuStat.value.stringValue = Format.cpu(frame?.cpuPercent)
+        ownUsage.stringValue = "录制器  \(Format.memory(frame?.recorderFootprintBytes))  ·  CPU \(Format.cpu(frame?.recorderCPUPercent))"
+        if let frame {
+            if let unknown = frame.unknownWebKitCount, unknown > 0 {
+                coverage.stringValue = "\(unknown) 个 WebKit 进程归属待确认"
+            } else if frame.unknownWebKitCount == nil || !frame.complete {
+                coverage.stringValue = "本次进程清单不完整"
+            } else if !frame.hasCoalitionEvidence {
+                coverage.stringValue = "使用进程树确认归属"
+            } else {
+                coverage.stringValue = "\(frame.processes.count) 个已确认进程"
+            }
+        } else { coverage.stringValue = "WebKit 归属将在录制后显示" }
+
+        processRows = frame?.processes ?? []
+        let latestEvents = Array((recording?.events ?? []).suffix(100).reversed())
+        if latestEvents.count != eventRows.count || latestEvents.first?.seconds != eventRows.first?.seconds {
+            eventRows = latestEvents
+            stages.reloadData()
+        }
+        processes.reloadData()
+        baseline.stringValue = baselineText(recording)
+        chart.needsDisplay = true
+    }
+
+    private func baselineText(_ recording: Recording?) -> String {
+        guard let recording else { return "标记「回到空闲」可比较各轮基线" }
+        var nextStage = Double.infinity
+        var readings: [Frame] = []
+        var hasMarker = false
+        for event in recording.events.reversed() where event.kind == .stage {
+            if event.label == "回到空闲" || event.label == "空闲基线" {
+                hasMarker = true
+                let start = event.seconds + 5
+                let end = min(event.seconds + 15, nextStage)
+                var low = 0
+                var high = recording.frames.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if recording.frames[middle].seconds < start { low = middle + 1 }
+                    else { high = middle }
+                }
+                if let frame = recording.frames.dropFirst(low).prefix(while: { $0.seconds < end })
+                    .first(where: { $0.footprintBytes != nil }) {
+                    readings.append(frame)
+                    if readings.count == 2 { break }
+                }
+            }
+            nextStage = event.seconds
+        }
+        guard let latest = readings.first, let end = latest.footprintBytes else {
+            return hasMarker ? "等待空闲标记后的完整读数" : "标记「回到空闲」可比较各轮基线"
+        }
+        guard readings.count == 2, let start = readings.last?.footprintBytes else {
+            return "已确认进程的空闲基线  \(Format.memory(end))"
+        }
+        guard readings.last?.processKeys == latest.processKeys else {
+            return "已确认进程的空闲基线  \(Format.memory(end))  ·  进程成员已变化"
+        }
+        let delta = (Double(end) - Double(start)) / 1_048_576
+        return "已确认进程的空闲基线  \(Format.memory(start)) → \(Format.memory(end))  ·  " + String(format: "%+.1f MiB", delta)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        if tableView === appTable { return filteredApps.count }
+        if tableView === processes { return processRows.count }
+        return eventRows.count
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        tableView === appTable ? AppSelectionRow() : nil
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if tableView === appTable {
+            let app = filteredApps[row]
+            let icon = NSImageView(image: app.icon ?? NSImage())
+            icon.imageScaling = .scaleProportionallyUpOrDown
+            icon.widthAnchor.constraint(equalToConstant: 27).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 27).isActive = true
+            let name = label(app.localizedName ?? app.bundleIdentifier ?? "未命名应用", size: 12, weight: .medium)
+            name.lineBreakMode = .byTruncatingTail
+            let pid = label("PID \(app.processIdentifier)", size: 10, color: .secondaryLabelColor, monospaced: true)
+            return horizontal([icon, stack([name, pid], spacing: 3), spacer()], spacing: 8)
+        }
+        let column = tableColumn?.identifier.rawValue ?? ""
+        if tableView === processes {
+            let p = processRows[row]
+            let string: String
+            switch column {
+            case "process": string = p.process.role == .helper ? p.process.name : Format.role(p.process.role)
+            case "pid": string = String(p.process.key.pid)
+            case "source": string = Format.attribution(p.process.attribution)
+            case "footprint": string = Format.memory(p.footprintBytes)
+            default: string = Format.memory(p.rssBytes)
+            }
+            let view = label(string, size: 11, monospaced: column != "process" && column != "source")
+            view.lineBreakMode = .byTruncatingTail
+            view.toolTip = p.process.executable
+            return view
+        }
+        let event = eventRows[row]
+        let text: String
+        if column == "time" {
+            text = Format.time(event.seconds)
+        } else if event.kind == .processAdded || event.kind == .processRemoved {
+            let label = event.label.replacingOccurrences(of: "com.apple.WebKit.", with: "WebKit ")
+            text = (event.kind == .processAdded ? "加入 " : "移除 ") + label
+        } else {
+            text = event.label
+        }
+        let view = label(text, size: 11, monospaced: column == "time")
+        view.lineBreakMode = .byTruncatingTail
+        view.toolTip = event.pid.map { "\(event.label) (PID \($0))" } ?? event.label
+        return view
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard notification.object as? NSTableView === appTable, !updatingSelection,
+              filteredApps.indices.contains(appTable.selectedRow) else { return }
+        recorder.select(filteredApps[appTable.selectedRow])
+    }
+
+    func controlTextDidChange(_ obj: Notification) { reloadApps() }
+
+    @objc private func toggleCapture() {
+        if recorder.active { recorder.stop() }
+        else { recorder.startSelected() }
+    }
+
+    @objc private func showHistory() {
+        guard let window, window.attachedSheet == nil else { return }
+        let history = historySheet ?? HistorySheet(
+            history: recorder.history,
+            open: { [weak recorder] value, id in recorder?.showHistoryRecording(value, id: id) ?? false },
+            didRemove: { [weak recorder] removed in recorder?.historyDidRemove(removed) },
+            retry: { [weak recorder] in recorder?.retryHistorySave() }
+        )
+        historySheet = history
+        history.setActions(canOpen: recorder.canReplaceRecording,
+                           canRetry: recorder.historySaveFailed)
+        history.present(in: window)
+    }
+
+    @objc private func openApp() { if let window { recorder.openAndRecord(from: window) } }
+    @objc private func refreshApps() { recorder.refreshApplications() }
+    @objc private func switchMetric(_ sender: NSSegmentedControl) { chart.metric = .init(rawValue: sender.selectedSegment) ?? .footprint }
+
+    @objc private func showMarkers() {
+        menu(["空闲基线", "开始操作", "操作结束", "回到空闲"], action: #selector(mark(_:)), under: markerButton)
+    }
+
+    @objc private func mark(_ sender: NSMenuItem) { recorder.mark(sender.title) }
+    @objc private func showExport() { menu(["导出 JSON", "导出 CSV"], action: #selector(export(_:)), under: exportButton) }
+    @objc private func export(_ sender: NSMenuItem) {
+        if let window { recorder.export(csv: sender.title.hasSuffix("CSV"), from: window) }
+    }
+
+    private func menu(_ titles: [String], action: Selector, under anchor: NSView) {
+        let menu = NSMenu()
+        for title in titles {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: .init(x: anchor.bounds.minX, y: anchor.bounds.minY - 2), in: anchor)
+    }
+
+    private func makeButton(_ button: NSButton, action: Selector) {
+        button.target = self
+        button.action = action
+        button.bezelStyle = .rounded
+        button.controlSize = .large
+        button.setContentHuggingPriority(.required, for: .horizontal)
+    }
+}
+
+private final class AppSelectionRow: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        NSColor.systemTeal.withAlphaComponent(isEmphasized ? 0.24 : 0.16).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 2), xRadius: 7, yRadius: 7).fill()
+    }
+}
+
+private final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+@MainActor
+private final class StatView: NSBox {
+    let value = label("—", size: 27, weight: .semibold, monospaced: true)
+
+    init(_ title: String, detail: String) {
+        super.init(frame: .zero)
+        stylePanel(self)
+        let content = stack([label(title, size: 11, weight: .semibold, color: .secondaryLabelColor),
+                             value, label(detail, size: 10, color: .tertiaryLabelColor)], spacing: 3)
+        (contentView ?? self).pin(content, inset: 12)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+@MainActor
+func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
+                   color: NSColor = .labelColor, monospaced: Bool = false) -> NSTextField {
+    let field = NSTextField(labelWithString: text)
+    field.font = monospaced ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+    field.textColor = color
+    field.maximumNumberOfLines = 1
+    return field
+}
+
+@MainActor
+func stack(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+    let view = NSStackView(views: views)
+    view.orientation = .vertical
+    view.distribution = .fill
+    view.alignment = .leading
+    view.spacing = spacing
+    view.detachesHiddenViews = false
+    return view
+}
+
+@MainActor
+func stretchHorizontally(_ stack: NSStackView) {
+    NSLayoutConstraint.activate(stack.arrangedSubviews.map { $0.widthAnchor.constraint(equalTo: stack.widthAnchor) })
+}
+
+@MainActor
+func horizontal(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+    let view = NSStackView(views: views)
+    view.orientation = .horizontal
+    view.distribution = .fill
+    view.alignment = .centerY
+    view.spacing = spacing
+    return view
+}
+
+@MainActor
+func spacer() -> NSView {
+    let view = NSView()
+    view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    return view
+}
+
+@MainActor
+private func legend(_ text: String, symbol: String, color: NSColor) -> NSView {
+    let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
+    icon.contentTintColor = color.blended(withFraction: 0.3, of: .labelColor)
+    icon.widthAnchor.constraint(equalToConstant: 12).isActive = true
+    return horizontal([icon, label(text, size: 11, color: .secondaryLabelColor)], spacing: 3)
+}
+
+@MainActor
+private func boxed(_ child: NSView, inset: CGFloat) -> NSBox {
+    let box = NSBox()
+    stylePanel(box)
+    (box.contentView ?? box).pin(child, inset: inset)
+    return box
+}
+
+@MainActor
+private func stylePanel(_ box: NSBox) {
+    box.boxType = .custom
+    box.borderWidth = 1
+    box.borderColor = .separatorColor
+    box.fillColor = .controlBackgroundColor
+    box.cornerRadius = 10
+    box.contentViewMargins = .zero
+}
+
+extension NSView {
+    @MainActor func pin(_ view: NSView, inset: CGFloat) {
+        addSubview(view)
+        view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+            view.topAnchor.constraint(equalTo: topAnchor, constant: inset),
+            view.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset)
+        ])
+    }
+}

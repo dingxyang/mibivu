@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+configuration="${1:-release}"
+case "$configuration" in
+  release|debug) ;;
+  *) echo "Usage: $0 [release|debug]" >&2; exit 2 ;;
+esac
+
+output="${MIBIVU_OUTPUT_DIR:-$root/dist}"
+scratch="${MIBIVU_BUILD_DIR:-$root/.build}"
+args=(--package-path "$root" --scratch-path "$scratch" --configuration "$configuration" --product Mibivu)
+if [[ "${MIBIVU_DISABLE_SWIFTPM_SANDBOX:-}" == 1 ]]; then
+  args+=(--disable-sandbox)
+fi
+if [[ "${MIBIVU_UNIVERSAL:-}" == 1 ]]; then
+  args+=(--arch arm64 --arch x86_64)
+fi
+
+swift build "${args[@]}"
+bin="$(swift build "${args[@]}" --show-bin-path)"
+mkdir -p "$output"
+workspace="$(mktemp -d "${TMPDIR:-/tmp}/mibivu-app.XXXXXXXX")"
+trap 'rm -rf "$workspace"' EXIT
+
+iconset="$workspace/AppIcon.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$root/Assets/AppIcon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size * 2))" "$((size * 2))" "$root/Assets/AppIcon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+
+stage="$workspace/Mibivu.app"
+mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
+icon="$stage/Contents/Resources/AppIcon.icns"
+if ! iconutil -c icns "$iconset" -o "$icon" 2>"$workspace/iconutil.log"; then
+  /usr/bin/python3 "$root/Scripts/pack-icns.py" "$iconset" "$icon"
+fi
+install -m 644 "$iconset/icon_128x128@2x.png" "$stage/Contents/Resources/BrandMark.png"
+install -m 755 "$bin/Mibivu" "$stage/Contents/MacOS/Mibivu"
+install -m 644 "$root/Assets/Info.plist" "$stage/Contents/Info.plist"
+install -m 644 "$root/LICENSE" "$stage/Contents/Resources/LICENSE"
+plutil -lint "$stage/Contents/Info.plist"
+codesign --force --sign - "$stage"
+codesign --verify --strict "$stage"
+ditto "$stage" "$output/Mibivu.app"
+echo "$output/Mibivu.app"
