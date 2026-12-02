@@ -1,10 +1,12 @@
 import AppKit
+import AppUpdater
 import RecorderCore
 
 @MainActor
 final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private let recorder: RecorderController
     private var historySheet: HistorySheet?
+    private var updateSheet: UpdateSheet?
     private let chart = TimelineView()
     private let search = NSSearchField()
     private let appTable = NSTableView()
@@ -14,6 +16,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private let subtitle = label("可附加到当前进程，也可从应用启动时录制。", size: 12, color: .secondaryLabelColor)
     private let targetIcon = NSImageView()
     private let captureButton = NSButton(title: "开始录制", target: nil, action: nil)
+    private let updateButton = NSButton(title: "发现新版本…", target: nil, action: nil)
     private let historyButton = NSButton(title: "录制历史…", target: nil, action: nil)
     private let openButton = NSButton(title: "打开 .app 并录制…", target: nil, action: nil)
     private let markerButton = NSButton(title: "标记阶段", target: nil, action: nil)
@@ -60,6 +63,34 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     func dispose() { recorder.dispose() }
     var needsHistoryFlush: Bool { recorder.needsHistoryFlush }
     func finishForTermination() async -> Bool { await recorder.finishForTermination() }
+
+    func checkForUpdatesInBackground() {
+        ensureUpdateSheet().checkInBackgroundIfNeeded()
+    }
+
+    func showUpdates(forceCheck: Bool = true) {
+        guard let window else { return }
+        ensureUpdateSheet().present(in: window, forceCheck: forceCheck)
+    }
+
+    private func ensureUpdateSheet() -> UpdateSheet {
+        if let updateSheet { return updateSheet }
+        let sheet = UpdateSheet { [weak self] available in
+            guard let self else { return }
+            if let available {
+                self.updateButton.title = "更新到 v\(available.version)…"
+                self.updateButton.isHidden = false
+            } else {
+                self.updateButton.isHidden = true
+            }
+        }
+        updateSheet = sheet
+        return sheet
+    }
+
+    @objc private func showUpdateSheet() {
+        showUpdates(forceCheck: false)
+    }
 
     private func makeContent() -> NSView {
         let root = NSView()
@@ -120,10 +151,17 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         makeButton(openButton, action: #selector(openApp))
         openButton.toolTip = "选择已退出的 .app 时，会先记录启动请求"
 
+        makeButton(updateButton, action: #selector(showUpdateSheet))
+        updateButton.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+        updateButton.imagePosition = .imageLeading
+        updateButton.bezelColor = NSColor(srgbRed: 0.06, green: 0.40, blue: 0.35, alpha: 1)
+        updateButton.isHidden = true
+
         makeButton(historyButton, action: #selector(showHistory))
         historyButton.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
         historyButton.imagePosition = .imageLeading
-        let bottom = stack([historyButton, openButton], spacing: 6)
+        let bottom = stack([updateButton, historyButton, openButton], spacing: 6)
+        bottom.detachesHiddenViews = true
         stretchHorizontally(bottom)
         let content = stack([brand, search, section, list, appCount, bottom], spacing: 13)
         stretchHorizontally(content)

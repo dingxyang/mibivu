@@ -41,8 +41,27 @@ install -m 644 "$iconset/icon_128x128@2x.png" "$stage/Contents/Resources/BrandMa
 install -m 755 "$bin/Mibivu" "$stage/Contents/MacOS/Mibivu"
 install -m 644 "$root/Assets/Info.plist" "$stage/Contents/Info.plist"
 install -m 644 "$root/LICENSE" "$stage/Contents/Resources/LICENSE"
+if [[ -n "${MIBIVU_VERSION:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${MIBIVU_VERSION}" "$stage/Contents/Info.plist"
+fi
+if [[ -n "${MIBIVU_BUILD:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${MIBIVU_BUILD}" "$stage/Contents/Info.plist"
+fi
+if [[ -n "${MIBIVU_GITHUB_REPO:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :MibivuGitHubRepository ${MIBIVU_GITHUB_REPO}" "$stage/Contents/Info.plist"
+fi
 plutil -lint "$stage/Contents/Info.plist"
 codesign --force --sign - "$stage"
 codesign --verify --strict "$stage"
+rm -rf "$output/Mibivu.app"
 ditto "$stage" "$output/Mibivu.app"
 echo "$output/Mibivu.app"
+if [[ "${MIBIVU_ARCHIVE:-}" == 1 ]]; then
+  version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$stage/Contents/Info.plist")"
+  archive="$output/Mibivu-${version}.zip"
+  rm -f "$archive" "${archive}.sha256"
+  ditto -c -k --sequesterRsrc --keepParent "$output/Mibivu.app" "$archive"
+  (cd "$output" && shasum -a 256 "$(basename "$archive")" > "$(basename "$archive").sha256")
+  echo "$archive"
+  echo "${archive}.sha256"
+fi

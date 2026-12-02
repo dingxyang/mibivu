@@ -8,7 +8,8 @@ let package = Package(
     targets: [
         .target(name: "DarwinSampling"),
         .target(name: "RecorderCore", dependencies: ["DarwinSampling"]),
-        .executableTarget(name: "Mibivu", dependencies: ["RecorderCore"]),
-        .testTarget(name: "RecorderCoreTests", dependencies: ["RecorderCore"])
+        .target(name: "AppUpdater"),
+        .executableTarget(name: "Mibivu", dependencies: ["RecorderCore", "AppUpdater"]),
+        .testTarget(name: "RecorderCoreTests", dependencies: ["RecorderCore", "AppUpdater"])
     ]
 )

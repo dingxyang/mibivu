@@ -30,7 +30,15 @@ swift test
 open dist/Mibivu.app
 ```
 
-默认构建本机架构并 ad-hoc 签名。若同时需要 Intel 和 Apple Silicon，运行 `MIBIVU_UNIVERSAL=1 ./Scripts/build-app.sh`。图标来源和命名筛选见 [设计记录](Assets/DESIGN.md)。
+默认构建本机架构并 ad-hoc 签名。若同时需要 Intel 和 Apple Silicon，运行 `MIBIVU_UNIVERSAL=1 ./Scripts/build-app.sh`。如需产出发布压缩包与 SHA-256 校验文件，运行 `MIBIVU_VERSION=0.2.0 MIBIVU_ARCHIVE=1 ./Scripts/build-app.sh`。图标来源和命名筛选见 [设计记录](Assets/DESIGN.md)。
+
+## 自动更新
+
+Mibivu 支持基于 GitHub Releases 的自动更新（默认仓库配置在 `Assets/Info.plist` 的 `MibivuGitHubRepository` 中）：
+
+- 启动后默认每 24 小时静默检查一次最新版本，发现新版本时在侧边栏底部显示更新入口；也可从应用菜单「Mibivu → 检查更新…」手动检查或开关「启动时自动检查更新」。
+- 点击「下载并安装」后，会下载对应 `.zip` 安装包并校验 SHA-256（支持 GitHub Release Asset `digest` 及 `.sha256` 校验文件），解压校验 `CFBundleIdentifier` 后自动替换当前 `.app` 并重启。若当前不是从可写的 `.app` 包运行，则自动回退为在访达中显示新版本。
+- 推送 `v*` 标签（例如 `git tag v0.2.0 && git push origin v0.2.0`）会触发 `.github/workflows/release.yml` 自动测试、构建通用二进制并发布 GitHub Release。
 
 ## 许可证
 
