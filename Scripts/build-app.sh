@@ -47,9 +47,6 @@ fi
 if [[ -n "${MIBIVU_BUILD:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${MIBIVU_BUILD}" "$stage/Contents/Info.plist"
 fi
-if [[ -n "${MIBIVU_GITHUB_REPO:-}" ]]; then
-  /usr/libexec/PlistBuddy -c "Set :MibivuGitHubRepository ${MIBIVU_GITHUB_REPO}" "$stage/Contents/Info.plist"
-fi
 plutil -lint "$stage/Contents/Info.plist"
 codesign --force --sign - "$stage"
 codesign --verify --strict "$stage"

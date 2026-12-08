@@ -9,16 +9,6 @@
 - **阶段标记与基线对比**：录制过程中可随时标记「空闲基线」「开始操作」「操作结束」「回到空闲」，自动对比操作前后的空闲内存基线，快速判断内存是否回落。
 - **本地历史与数据导出**：结束录制后自动保存到本机，随时在「录制历史」中回看或管理；支持导出 **JSON**（含逐进程读数与归属信息）与 **CSV**（含时间线汇总与阶段事件）。
 - **只读无侵入**：仅按秒采集系统性能指标，不修改目标进程状态，不读取目标堆内存。
-- **内置更新**：支持自动检查 GitHub Releases 新版本，一键下载校验并更新。
-
-## 安装
-
-**系统要求**：macOS 13 (Ventura) 或更高版本，支持 Apple Silicon 与 Intel。
-
-1. 前往 [Releases](https://github.com/dingxyang/mibivu/releases) 页面下载最新的 `.zip` 安装包。
-2. 解压后将 `Mibivu.app` 移入「应用程序」文件夹即可使用。
-
-安装后，应用默认会定期静默检查更新；也可以通过菜单栏 **「Mibivu → 检查更新…」** 手动检查或关闭自动检查。
 
 ## 使用方法
 
@@ -41,7 +31,7 @@
 
 </details>
 
-## 从源码构建
+## 本地开发与构建
 
 需要 macOS 13+ 及 Xcode（Swift 6 工具链），无需安装任何外部依赖：
 
@@ -49,16 +39,19 @@
 # 运行测试
 swift test
 
-# 构建并打开应用（默认本机架构、ad-hoc 签名）
-./Scripts/build-app.sh
-open dist/Mibivu.app
+# 开发调试：一键增量构建 debug 版并启动（加 --fg 可在前台看终端日志）
+./Scripts/dev.sh
+
+# 本地安装/更新：一键编译 release 版并替换 /Applications/Mibivu.app 后启动
+./Scripts/install-app.sh
 ```
 
-常用构建选项：
+常用选项：
 
+- **仅构建到 `dist/Mibivu.app`**：`./Scripts/build-app.sh`
+- **安装到自定义目录**（如用户目录）：`./Scripts/install-app.sh --dir ~/Applications`（支持 `--no-launch`、`--force`）
 - **通用二进制（Apple Silicon + Intel）**：`MIBIVU_UNIVERSAL=1 ./Scripts/build-app.sh`
-- **发布压缩包与 SHA-256 校验文件**：`MIBIVU_VERSION=0.2.0 MIBIVU_ARCHIVE=1 ./Scripts/build-app.sh`
-- **自动发布**：推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）将由 GitHub Actions 自动完成测试、通用二进制构建并创建 Release。
+- **生成压缩包与 SHA-256 校验文件**：`MIBIVU_VERSION=0.2.0 MIBIVU_ARCHIVE=1 ./Scripts/build-app.sh`
 
 图标来源与命名记录见 [设计记录](Assets/DESIGN.md)。
 
