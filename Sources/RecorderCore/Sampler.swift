@@ -19,18 +19,22 @@ public final class Sampler {
     private var previousTargetKeys: Set<ProcessKey> = []
     private var previousCPU: [ProcessKey: Double] = [:]
 
-    public init(target: TrackedProcess) {
+    public init(target: TrackedProcess, sampleRecorder: Bool = true) {
         self.target = target
-        self.recorder = reader.recorder()
+        self.recorder = sampleRecorder ? reader.recorder() : nil
     }
 
-    public func collect(seconds: Double, applicationPIDs: Set<Int32>) -> SampleResult {
+    public func needsTopologyRefresh(at seconds: Double, applicationPIDs: Set<Int32>) -> Bool {
+        seconds >= nextTopology || topology == nil || previousPeerPIDs != applicationPIDs
+    }
+
+    public func collect(seconds: Double, applicationPIDs: Set<Int32>, snapshot: ProcessSnapshot? = nil) -> SampleResult {
         guard reader.matches(target) else {
             return .init(frame: nil, events: [], targetEnded: true)
         }
-        if seconds >= nextTopology || topology == nil || previousPeerPIDs != applicationPIDs {
+        if needsTopologyRefresh(at: seconds, applicationPIDs: applicationPIDs) {
             previousPeerPIDs = applicationPIDs
-            topology = reader.topology(target: target, applications: applicationPIDs, previous: topology)
+            topology = reader.topology(target: target, applications: applicationPIDs, previous: topology, snapshot: snapshot)
             nextTopology = seconds + 3
         }
         guard let topology else { return .init(frame: nil, events: [], targetEnded: false) }

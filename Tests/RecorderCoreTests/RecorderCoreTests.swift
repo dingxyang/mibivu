@@ -115,4 +115,60 @@ struct RecorderCoreTests {
         #expect(last.targetEnded)
         #expect(last.frame == nil)
     }
+
+    @Test func sharedSnapshotSamplesMultipleLiveProcessesAndExportsComparisonCSV() throws {
+        let url = URL(fileURLWithPath: "/bin/sleep")
+        let firstTask = Process()
+        firstTask.executableURL = url
+        firstTask.arguments = ["12"]
+        let secondTask = Process()
+        secondTask.executableURL = url
+        secondTask.arguments = ["12"]
+        try firstTask.run()
+        try secondTask.run()
+        defer {
+            for task in [firstTask, secondTask] {
+                if task.isRunning { task.terminate() }
+                task.waitUntilExit()
+            }
+        }
+
+        let reader = ProcessReader()
+        let firstTarget = try #require(reader.target(pid: firstTask.processIdentifier, executableURL: url))
+        let secondTarget = try #require(reader.target(pid: secondTask.processIdentifier, executableURL: url))
+        let appPIDs: Set<Int32> = [firstTask.processIdentifier, secondTask.processIdentifier]
+        let snapshot = try #require(reader.snapshot(uid: getuid(), applications: appPIDs))
+
+        let firstSampler = Sampler(target: firstTarget, sampleRecorder: true)
+        let secondSampler = Sampler(target: secondTarget, sampleRecorder: false)
+        let firstResult = firstSampler.collect(seconds: 0, applicationPIDs: appPIDs, snapshot: snapshot)
+        let secondResult = secondSampler.collect(seconds: 0, applicationPIDs: appPIDs, snapshot: snapshot)
+
+        let firstFrame = try #require(firstResult.frame)
+        let secondFrame = try #require(secondResult.frame)
+        #expect(firstFrame.recorderFootprintBytes != nil)
+        #expect(secondFrame.recorderFootprintBytes == nil)
+        #expect((firstFrame.mainFootprintBytes ?? 0) > 0)
+        #expect((secondFrame.mainFootprintBytes ?? 0) > 0)
+
+        var recA = Recording(target: .init(name: "AppA", bundleIdentifier: "dev.a", bundlePath: "/A.app", process: firstTarget),
+                             startedAt: Date(timeIntervalSince1970: 0))
+        var recB = Recording(target: .init(name: "=AppB", bundleIdentifier: "dev.b", bundlePath: "/B.app", process: secondTarget),
+                             startedAt: Date(timeIntervalSince1970: 0))
+        recA.append(Frame(seconds: 1, processes: firstFrame.processes, expected: 1, complete: true,
+                          unknownWebKitCount: 0, hasCoalitionEvidence: false, cpuPercent: 12.5,
+                          recorder: nil, recorderCPUPercent: nil))
+        recB.append(Frame(seconds: 1, processes: secondFrame.processes, expected: 1, complete: true,
+                          unknownWebKitCount: 0, hasCoalitionEvidence: false, cpuPercent: 34.0,
+                          recorder: nil, recorderCPUPercent: nil))
+        #expect(recA.peakCPU == 12.5)
+        #expect(recB.peakCPU == 34.0)
+
+        let csv = String(decoding: Recording.comparisonCSV([recA, recB]), as: UTF8.self)
+        #expect(csv.contains("seconds,app,pid,footprint_bytes,rss_bytes,cpu_percent"))
+        #expect(csv.contains("\"AppA\""))
+        #expect(csv.contains("\"'=AppB\""))
+        #expect(csv.contains("12.500"))
+        #expect(csv.contains("34.000"))
+    }
 }

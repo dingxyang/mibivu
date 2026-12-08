@@ -78,10 +78,16 @@ struct ProcessTopology: Sendable {
     let complete: Bool
 }
 
-struct ProcessNode {
+struct ProcessNode: Sendable {
     let key: ProcessKey
     let parent: Int32
     let possibleWebKit: Bool
+}
+
+public struct ProcessSnapshot: Sendable {
+    let uid: UInt32
+    let nodes: [ProcessNode]
+    let coalitions: [Int32: UInt64]
 }
 
 public struct ProcessReader: Sendable {
@@ -119,19 +125,47 @@ public struct ProcessReader: Sendable {
                      cpuSeconds: usage.has_footprint ? mb_cpu_seconds(usage.cpu_ticks) : nil)
     }
 
-    func topology(target: TrackedProcess, applications: Set<Int32>, previous: ProcessTopology?) -> ProcessTopology {
+    public func snapshot(uid: UInt32, applications: Set<Int32>) -> ProcessSnapshot? {
         var count = 0
-        guard let rows = mb_processes(target.key.uid, &count) else {
-            return .init(members: previous?.members ?? [target], ancestorLinks: previous?.ancestorLinks ?? [:],
-                         unknownWebKitCount: nil, hasCoalitionEvidence: false, complete: false)
-        }
+        guard let rows = mb_processes(uid, &count) else { return nil }
         defer { mb_free_processes(rows) }
         let nodes = UnsafeBufferPointer(start: rows, count: count).map {
             ProcessNode(key: ProcessKey($0), parent: $0.parent, possibleWebKit: $0.possible_webkit)
         }
-        let targetCoalition = mb_resource_coalition(target.key.pid)
+        var coalitions: [Int32: UInt64] = [:]
+        coalitions.reserveCapacity(applications.count)
+        for pid in applications {
+            coalitions[pid] = mb_resource_coalition(pid)
+        }
+        return ProcessSnapshot(uid: uid, nodes: nodes, coalitions: coalitions)
+    }
+
+    func topology(target: TrackedProcess, applications: Set<Int32>, previous: ProcessTopology?,
+                  snapshot: ProcessSnapshot? = nil) -> ProcessTopology {
+        let nodes: [ProcessNode]
+        let targetCoalition: UInt64
         let peers = applications.subtracting([target.key.pid])
-        let peerCoalitions = Set(peers.map { mb_resource_coalition($0) }.filter { $0 != 0 })
+        let peerCoalitions: Set<UInt64>
+        if let snapshot, snapshot.uid == target.key.uid {
+            nodes = snapshot.nodes
+            targetCoalition = snapshot.coalitions[target.key.pid] ?? mb_resource_coalition(target.key.pid)
+            peerCoalitions = Set(peers.compactMap { pid -> UInt64? in
+                let value = snapshot.coalitions[pid] ?? mb_resource_coalition(pid)
+                return value != 0 ? value : nil
+            })
+        } else {
+            var count = 0
+            guard let rows = mb_processes(target.key.uid, &count) else {
+                return .init(members: previous?.members ?? [target], ancestorLinks: previous?.ancestorLinks ?? [:],
+                             unknownWebKitCount: nil, hasCoalitionEvidence: false, complete: false)
+            }
+            defer { mb_free_processes(rows) }
+            nodes = UnsafeBufferPointer(start: rows, count: count).map {
+                ProcessNode(key: ProcessKey($0), parent: $0.parent, possibleWebKit: $0.possible_webkit)
+            }
+            targetCoalition = mb_resource_coalition(target.key.pid)
+            peerCoalitions = Set(peers.map { mb_resource_coalition($0) }.filter { $0 != 0 })
+        }
         return Self.resolve(target: target, nodes: nodes, peers: peers,
                             targetCoalition: targetCoalition, peerCoalitions: peerCoalitions) { node in
             guard let path = executable(node.key.pid), let current = row(node.key.pid),

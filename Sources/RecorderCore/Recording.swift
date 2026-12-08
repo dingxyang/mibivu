@@ -95,11 +95,12 @@ public struct Recording: Codable, Sendable {
     public var endSeconds: Double?
     public private(set) var peakFootprint: UInt64?
     public private(set) var peakRSS: UInt64?
+    public private(set) var peakCPU: Double?
     public private(set) var graphPeakFootprint: UInt64?
     public private(set) var graphPeakRSS: UInt64?
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, target, startedAt, frames, events, endSeconds, peakFootprint, peakRSS
+        case schemaVersion, target, startedAt, frames, events, endSeconds, peakFootprint, peakRSS, peakCPU
         case graphPeakFootprint, graphPeakRSS
     }
 
@@ -113,6 +114,7 @@ public struct Recording: Codable, Sendable {
         frames.append(frame)
         if let value = frame.footprintBytes { peakFootprint = max(value, peakFootprint ?? 0) }
         if let value = frame.rssBytes { peakRSS = max(value, peakRSS ?? 0) }
+        if let value = frame.cpuPercent { peakCPU = max(value, peakCPU ?? 0) }
         if let value = frame.footprintBytes ?? frame.mainFootprintBytes {
             graphPeakFootprint = max(value, graphPeakFootprint ?? 0)
         }
@@ -161,5 +163,38 @@ public struct Recording: Codable, Sendable {
     private func string<T>(_ value: T?) -> String where T: LosslessStringConvertible {
         guard let value else { return "" }
         return String(value)
+    }
+
+    public static func comparisonCSV(_ recordings: [Recording]) -> Data {
+        var output = "seconds,app,pid,footprint_bytes,rss_bytes,cpu_percent,main_footprint_bytes,webkit_footprint_bytes,process_count,complete\n"
+        struct Row {
+            let seconds: Double
+            let order: Int
+            let line: String
+        }
+        var rows: [Row] = []
+        for (index, recording) in recordings.enumerated() {
+            var name = recording.target.name
+            if let first = name.first, "=+-@\t\r\n".contains(first) { name = "'" + name }
+            let quotedApp = "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            let pidString = String(recording.target.process.key.pid)
+            for frame in recording.frames {
+                let sec = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), frame.seconds)
+                let cpu = frame.cpuPercent.map { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? ""
+                let fp = frame.footprintBytes.map(String.init) ?? ""
+                let rss = frame.rssBytes.map(String.init) ?? ""
+                let mainFP = frame.mainFootprintBytes.map(String.init) ?? ""
+                let webFP = frame.webFootprintBytes.map(String.init) ?? ""
+                let columns: [String] = [
+                    sec, quotedApp, pidString, fp, rss, cpu, mainFP, webFP,
+                    String(frame.processes.count), String(frame.complete)
+                ]
+                let line = columns.joined(separator: ",") + "\n"
+                rows.append(Row(seconds: frame.seconds, order: index, line: line))
+            }
+        }
+        rows.sort { $0.seconds == $1.seconds ? $0.order < $1.order : $0.seconds < $1.seconds }
+        for row in rows { output += row.line }
+        return Data(output.utf8)
     }
 }
