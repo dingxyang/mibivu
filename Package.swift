@@ -8,7 +8,11 @@ let package = Package(
     targets: [
         .target(name: "DarwinSampling"),
         .target(name: "RecorderCore", dependencies: ["DarwinSampling"]),
-        .executableTarget(name: "Mibivu", dependencies: ["RecorderCore"]),
-        .testTarget(name: "RecorderCoreTests", dependencies: ["RecorderCore"])
+        .target(name: "DiskCore"),
+        .target(name: "AgentInspectorCore", dependencies: ["DarwinSampling", "DiskCore"]),
+        .executableTarget(name: "Mibivu", dependencies: ["RecorderCore", "DiskCore", "AgentInspectorCore"]),
+        .testTarget(name: "RecorderCoreTests", dependencies: ["RecorderCore"]),
+        .testTarget(name: "DiskCoreTests", dependencies: ["DiskCore"]),
+        .testTarget(name: "AgentInspectorCoreTests", dependencies: ["AgentInspectorCore"])
     ]
 )

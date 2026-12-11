@@ -9,6 +9,34 @@ enum Format {
         return String(format: "%.1f MiB", mib)
     }
 
+    static func diskSize(_ bytes: UInt64?) -> String {
+        guard let bytes else { return "—" }
+        let value = Double(bytes)
+        if value >= 1_000_000_000_000 {
+            return String(format: "%.2f TB", value / 1_000_000_000_000)
+        } else if value >= 1_000_000_000 {
+            return String(format: "%.2f GB", value / 1_000_000_000)
+        } else if value >= 1_000_000 {
+            return String(format: "%.1f MB", value / 1_000_000)
+        } else if value >= 1_000 {
+            return String(format: "%.1f KB", value / 1_000)
+        }
+        return "\(bytes) B"
+    }
+
+    static func percent(_ ratio: Double) -> String {
+        let clamped = min(1, max(0, ratio)) * 100
+        if clamped > 0 && clamped < 0.1 { return "<0.1%" }
+        return String(format: "%.1f%%", clamped)
+    }
+
+    static func shortDate(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
     static func cpu(_ percent: Double?) -> String {
         percent.map { String(format: "%.1f%%", $0) } ?? "—"
     }

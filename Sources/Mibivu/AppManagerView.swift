@@ -1,0 +1,522 @@
+import AppKit
+import DiskCore
+
+@MainActor
+final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    var onDiskChanged: (() -> Void)?
+
+    private enum SortMode: Int {
+        case totalSize = 0
+        case bundleSize = 1
+        case relatedSize = 2
+        case name = 3
+    }
+
+    private let manager = AppManager()
+    private var allApps: [InstalledApp] = []
+    private var filteredApps: [InstalledApp] = []
+    private var selectedAppID: String?
+    private var sortMode: SortMode = .totalSize
+    private var hasScannedOnce = false
+    private var isBusy = false
+    private var activeTask: Task<Void, Never>?
+
+    private let searchField = NSSearchField()
+    private let sortControl = NSSegmentedControl(labels: ["按总占用", "按本体", "按关联数据", "按名称"], trackingMode: .selectOne, target: nil, action: nil)
+    private let scanButton = NSButton()
+    private let progressBar = NSProgressIndicator()
+    private let statusLabel = label("扫描 /Applications 与 ~/Applications 中的应用及关联数据", size: 12, color: .secondaryLabelColor)
+
+    private let appCountCard = MetricCard("已安装应用", detail: "本地 .app 应用数")
+    private let totalSizeCard = MetricCard("总占用空间", detail: "应用本体 + 关联数据")
+    private let relatedSizeCard = MetricCard("关联数据与缓存", detail: "~/Library 中的残留与缓存")
+    private let runningCard = MetricCard("运行中应用", detail: "卸载前需先退出")
+
+    private let appTable = NSTableView()
+    private let relatedTable = NSTableView()
+
+    // Inspector views
+    private let inspectorIcon = NSImageView()
+    private let inspectorName = label("选择一个应用", size: 16, weight: .semibold)
+    private let inspectorMeta = label("点击左侧应用查看本体与关联文件明细", size: 11, color: .secondaryLabelColor)
+    private let revealAppButton = NSButton()
+    private let cleanCacheButton = NSButton()
+    private let uninstallButton = NSButton()
+    private let relatedSummary = label("", size: 11, color: .secondaryLabelColor)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        buildUI()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func activateIfNeeded() {
+        if !hasScannedOnce && !isBusy {
+            startScan()
+        }
+    }
+
+    func cancelTasks() {
+        activeTask?.cancel()
+        activeTask = nil
+    }
+
+    private var selectedApp: InstalledApp? {
+        guard let selectedAppID else { return nil }
+        return allApps.first { $0.id == selectedAppID }
+    }
+
+    private func buildUI() {
+        let pane = NSScrollView()
+        pane.drawsBackground = false
+        pane.hasVerticalScroller = true
+        pane.autohidesScrollers = true
+        let doc = ScrollDocumentView()
+        pane.documentView = doc
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
+
+        let icon = NSImageView(image: NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil) ?? NSImage())
+        icon.contentTintColor = MibivuTheme.accentBright
+        icon.symbolConfiguration = .init(pointSize: 28, weight: .semibold)
+        icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
+
+        let title = label("软件管理", size: 26, weight: .semibold)
+        let subtitle = label("查看已安装应用体积与 ~/Library 关联数据，支持一键清缓存与彻底卸载。", size: 12, color: .secondaryLabelColor)
+        subtitle.lineBreakMode = .byTruncatingTail
+        let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
+
+        scanButton.title = "扫描应用"
+        scanButton.target = self
+        scanButton.action = #selector(handleScan)
+        scanButton.bezelStyle = .rounded
+        scanButton.controlSize = .large
+        scanButton.bezelColor = MibivuTheme.accent
+        scanButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        scanButton.imagePosition = .imageLeading
+        scanButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let header = horizontal([ident, spacer(), scanButton], spacing: 8)
+
+        searchField.placeholderString = "搜索应用名称或 Bundle ID"
+        searchField.delegate = self
+        searchField.sendsSearchStringImmediately = true
+        searchField.widthAnchor.constraint(equalToConstant: 230).isActive = true
+
+        sortControl.selectedSegment = 0
+        sortControl.target = self
+        sortControl.action = #selector(changeSort(_:))
+        sortControl.controlSize = .small
+
+        progressBar.style = .bar
+        progressBar.isIndeterminate = true
+        progressBar.controlSize = .small
+        progressBar.isHidden = true
+        progressBar.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+        let toolbar = horizontal([searchField, sortControl, spacer(), progressBar, statusLabel], spacing: 8)
+
+        let statsRow = horizontal([appCountCard, totalSizeCard, relatedSizeCard, runningCard], spacing: 11)
+        statsRow.distribution = .fillEqually
+        statsRow.alignment = .height
+        statsRow.heightAnchor.constraint(equalToConstant: 86).isActive = true
+
+        configureDataTable(
+            appTable,
+            delegate: self,
+            dataSource: self,
+            columns: [
+                ("app", "应用", 190, true),
+                ("version", "版本", 68, false),
+                ("bundle", "应用本体", 78, false),
+                ("related", "关联数据", 78, false),
+                ("total", "总占用", 82, false)
+            ],
+            rowHeight: 40
+        )
+
+        let appListHeader = horizontal([label("已安装应用列表", size: 14, weight: .semibold), spacer()], spacing: 6)
+        let appListContent = stack([appListHeader, makeScrollableTable(appTable, height: 260)], spacing: 8)
+        stretchHorizontally(appListContent)
+        let appListPanel = panelBox(appListContent, inset: 10)
+
+        // Bottom inspector panel
+        inspectorIcon.imageScaling = .scaleProportionallyUpOrDown
+        inspectorIcon.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        inspectorIcon.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        inspectorIcon.image = NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
+        inspectorIcon.contentTintColor = .tertiaryLabelColor
+
+        inspectorName.lineBreakMode = .byTruncatingTail
+        inspectorMeta.lineBreakMode = .byTruncatingMiddle
+
+        revealAppButton.title = "访达中显示"
+        revealAppButton.target = self
+        revealAppButton.action = #selector(revealSelectedApp)
+        revealAppButton.bezelStyle = .rounded
+        revealAppButton.controlSize = .regular
+        revealAppButton.isEnabled = false
+
+        cleanCacheButton.title = "清理缓存"
+        cleanCacheButton.target = self
+        cleanCacheButton.action = #selector(cleanSelectedAppCaches)
+        cleanCacheButton.bezelStyle = .rounded
+        cleanCacheButton.controlSize = .regular
+        cleanCacheButton.isEnabled = false
+
+        uninstallButton.title = "彻底卸载"
+        uninstallButton.target = self
+        uninstallButton.action = #selector(uninstallSelectedApp)
+        uninstallButton.bezelStyle = .rounded
+        uninstallButton.controlSize = .regular
+        uninstallButton.bezelColor = MibivuTheme.danger
+        uninstallButton.isEnabled = false
+
+        let inspectorHeader = horizontal([
+            inspectorIcon,
+            stack([inspectorName, inspectorMeta], spacing: 2),
+            spacer(),
+            revealAppButton,
+            cleanCacheButton,
+            uninstallButton
+        ], spacing: 8)
+
+        configureDataTable(
+            relatedTable,
+            delegate: self,
+            dataSource: self,
+            columns: [
+                ("check", "", 26, false),
+                ("kind", "类型", 84, false),
+                ("name", "关联文件与路径", 260, true),
+                ("size", "体积", 82, false),
+                ("action", "操作", 48, false)
+            ],
+            rowHeight: 34
+        )
+
+        let inspectorContent = stack([
+            inspectorHeader,
+            relatedSummary,
+            makeScrollableTable(relatedTable, height: 168)
+        ], spacing: 8)
+        stretchHorizontally(inspectorContent)
+        let inspectorPanel = panelBox(inspectorContent, inset: 10)
+
+        let workspace = stack([header, toolbar, statsRow, appListPanel, inspectorPanel], spacing: 13)
+        stretchHorizontally(workspace)
+        doc.pin(workspace, inset: 21)
+
+        pin(pane, inset: 0)
+    }
+
+    @objc private func handleScan() {
+        startScan()
+    }
+
+    private func startScan() {
+        activeTask?.cancel()
+        isBusy = true
+        hasScannedOnce = true
+        scanButton.isEnabled = false
+        progressBar.isHidden = false
+        progressBar.startAnimation(nil)
+        statusLabel.stringValue = "正在扫描已安装应用…"
+
+        let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let manager = self.manager
+
+        activeTask = Task {
+            let scanned = await Task.detached(priority: .userInitiated) {
+                await manager.scanInstalledApps(runningBundleIDs: runningIDs) { current, total, name in
+                    if current == 1 || current == total || current % 5 == 0 {
+                        Task { @MainActor [weak self] in
+                            self?.statusLabel.stringValue = "正在分析 (\(current)/\(total))：\(name)"
+                        }
+                    }
+                }
+            }.value
+
+            guard !Task.isCancelled else { return }
+            self.allApps = scanned
+            self.isBusy = false
+            self.scanButton.isEnabled = true
+            self.progressBar.stopAnimation(nil)
+            self.progressBar.isHidden = true
+            self.statusLabel.stringValue = "已扫描 \(scanned.count) 个应用"
+            self.applyFilterAndSort()
+            if self.selectedAppID == nil, let first = self.filteredApps.first {
+                self.selectedAppID = first.id
+                self.appTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            }
+            self.updateCards()
+            self.updateInspector()
+        }
+    }
+
+    private func applyFilterAndSort() {
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var list = allApps.filter { app in
+            query.isEmpty ||
+            app.name.localizedCaseInsensitiveContains(query) ||
+            app.bundleIdentifier.localizedCaseInsensitiveContains(query)
+        }
+        switch sortMode {
+        case .totalSize:
+            list.sort { $0.totalSizeBytes > $1.totalSizeBytes }
+        case .bundleSize:
+            list.sort { $0.bundleSizeBytes > $1.bundleSizeBytes }
+        case .relatedSize:
+            list.sort { $0.relatedSizeBytes > $1.relatedSizeBytes }
+        case .name:
+            list.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+        filteredApps = list
+        appTable.reloadData()
+        if let selectedAppID, let idx = filteredApps.firstIndex(where: { $0.id == selectedAppID }) {
+            appTable.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        }
+    }
+
+    private func updateCards() {
+        let totalBytes = allApps.reduce(0 as UInt64) { $0 &+ $1.totalSizeBytes }
+        let relatedBytes = allApps.reduce(0 as UInt64) { $0 &+ $1.relatedSizeBytes }
+        let runningCount = allApps.filter(\.isRunning).count
+
+        appCountCard.valueLabel.stringValue = "\(allApps.count)"
+        totalSizeCard.valueLabel.stringValue = Format.diskSize(totalBytes)
+        relatedSizeCard.valueLabel.stringValue = Format.diskSize(relatedBytes)
+        runningCard.valueLabel.stringValue = "\(runningCount)"
+    }
+
+    private func updateInspector() {
+        guard let app = selectedApp else {
+            inspectorIcon.image = NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
+            inspectorIcon.contentTintColor = .tertiaryLabelColor
+            inspectorName.stringValue = "选择一个应用"
+            inspectorMeta.stringValue = "点击上方应用列表查看本体与关联文件"
+            relatedSummary.stringValue = ""
+            revealAppButton.isEnabled = false
+            cleanCacheButton.isEnabled = false
+            uninstallButton.isEnabled = false
+            relatedTable.reloadData()
+            return
+        }
+
+        inspectorIcon.contentTintColor = nil
+        inspectorIcon.image = NSWorkspace.shared.icon(forFile: app.bundlePath)
+        inspectorName.stringValue = app.name + (app.isRunning ? "（运行中）" : "")
+        let bid = app.bundleIdentifier.isEmpty ? "无 Bundle ID" : app.bundleIdentifier
+        inspectorMeta.stringValue = "v\(app.version)  ·  \(bid)  ·  本体 \(Format.diskSize(app.bundleSizeBytes))"
+
+        let selectedRelatedBytes = app.relatedFiles.reduce(0 as UInt64) { $0 &+ ($1.isSelected ? $1.sizeBytes : 0) }
+        relatedSummary.stringValue = "共发现 \(app.relatedFiles.count) 个关联目录/文件（合计 \(Format.diskSize(app.relatedSizeBytes))，已选 \(Format.diskSize(selectedRelatedBytes))）"
+
+        revealAppButton.isEnabled = !isBusy
+        cleanCacheButton.isEnabled = !isBusy && app.cacheSizeBytes > 0
+        cleanCacheButton.title = app.cacheSizeBytes > 0 ? "清理缓存 (\(Format.diskSize(app.cacheSizeBytes)))" : "清理缓存"
+        uninstallButton.isEnabled = !isBusy && !app.isSystemApp
+        uninstallButton.title = app.isSystemApp ? "系统应用" : "彻底卸载"
+        relatedTable.reloadData()
+    }
+
+    @objc private func changeSort(_ sender: NSSegmentedControl) {
+        sortMode = SortMode(rawValue: sender.selectedSegment) ?? .totalSize
+        applyFilterAndSort()
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        applyFilterAndSort()
+    }
+
+    @objc private func revealSelectedApp() {
+        guard let app = selectedApp else { return }
+        revealInFinder(app.bundlePath)
+    }
+
+    @objc private func cleanSelectedAppCaches() {
+        guard let app = selectedApp, let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "清理「\(app.name)」的缓存与日志？"
+        alert.informativeText = "将把该应用的缓存、日志与窗口状态（约 \(Format.diskSize(app.cacheSizeBytes))）移至废纸篓，不会删除应用本体与个人配置。"
+        alert.addButton(withTitle: "清理缓存")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor in
+                self?.performCleanCaches(for: app)
+            }
+        }
+    }
+
+    private func performCleanCaches(for app: InstalledApp) {
+        let report = manager.cleanCaches(for: app)
+        let removedSet = Set(report.removedPaths)
+        if let idx = allApps.firstIndex(where: { $0.id == app.id }) {
+            allApps[idx].relatedFiles.removeAll { removedSet.contains($0.path) }
+        }
+        statusLabel.stringValue = "已清理「\(app.name)」缓存 \(Format.diskSize(report.freedBytes))"
+        applyFilterAndSort()
+        updateCards()
+        updateInspector()
+        onDiskChanged?()
+    }
+
+    @objc private func uninstallSelectedApp() {
+        guard let app = selectedApp, let window else { return }
+        if app.isSystemApp { return }
+
+        if app.isRunning {
+            let runningAlert = NSAlert()
+            runningAlert.alertStyle = .warning
+            runningAlert.messageText = "「\(app.name)」正在运行中"
+            runningAlert.informativeText = "请先退出「\(app.name)」后再执行卸载，以避免文件占用导致残留。"
+            runningAlert.addButton(withTitle: "知道了")
+            runningAlert.beginSheetModal(for: window, completionHandler: nil)
+            return
+        }
+
+        let selectedFiles = app.relatedFiles.filter(\.isSelected)
+        let totalToFree = app.bundleSizeBytes + selectedFiles.reduce(0) { $0 &+ $1.sizeBytes }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "彻底卸载「\(app.name)」？"
+        alert.informativeText = "将把应用本体及选中的 \(selectedFiles.count) 项关联数据（共约 \(Format.diskSize(totalToFree))）安全移至废纸篓。"
+        alert.addButton(withTitle: "移至废纸篓").hasDestructiveAction = true
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor in
+                self?.performUninstall(app: app, selectedFiles: selectedFiles)
+            }
+        }
+    }
+
+    private func performUninstall(app: InstalledApp, selectedFiles: [AppRelatedFile]) {
+        let report = manager.uninstall(app: app, includeBundle: true, selectedRelatedFiles: selectedFiles)
+        let removedSet = Set(report.removedPaths)
+        if removedSet.contains(app.bundlePath) {
+            allApps.removeAll { $0.id == app.id }
+            selectedAppID = filteredApps.first(where: { $0.id != app.id })?.id
+        } else if let idx = allApps.firstIndex(where: { $0.id == app.id }) {
+            allApps[idx].relatedFiles.removeAll { removedSet.contains($0.path) }
+        }
+
+        if report.failures.isEmpty {
+            statusLabel.stringValue = "已卸载「\(app.name)」，移至废纸篓约 \(Format.diskSize(report.freedBytes))"
+        } else {
+            statusLabel.stringValue = "卸载部分完成（\(report.failures.count) 项因权限跳过，可能需要管理员权限）"
+        }
+
+        applyFilterAndSort()
+        updateCards()
+        updateInspector()
+        onDiskChanged?()
+    }
+
+    @objc private func toggleRelatedCheck(_ sender: NSButton) {
+        let row = sender.tag
+        guard let selectedAppID,
+              let appIndex = allApps.firstIndex(where: { $0.id == selectedAppID }),
+              allApps[appIndex].relatedFiles.indices.contains(row) else { return }
+        allApps[appIndex].relatedFiles[row].isSelected = sender.state == .on
+        updateInspector()
+    }
+
+    @objc private func revealRelatedFile(_ sender: NSButton) {
+        let row = sender.tag
+        guard let app = selectedApp, app.relatedFiles.indices.contains(row) else { return }
+        revealInFinder(app.relatedFiles[row].path)
+    }
+
+    // MARK: - NSTableViewDataSource / Delegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        if tableView === appTable {
+            return filteredApps.count
+        }
+        return selectedApp?.relatedFiles.count ?? 0
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard notification.object as? NSTableView === appTable else { return }
+        let row = appTable.selectedRow
+        guard filteredApps.indices.contains(row) else { return }
+        selectedAppID = filteredApps[row].id
+        updateInspector()
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let colID = tableColumn?.identifier.rawValue ?? ""
+
+        if tableView === appTable {
+            let app = filteredApps[row]
+            switch colID {
+            case "app":
+                let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: app.bundlePath))
+                icon.imageScaling = .scaleProportionallyUpOrDown
+                icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
+                icon.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                let name = label(app.name, size: 12, weight: .medium)
+                name.lineBreakMode = .byTruncatingTail
+                let sub = label(app.bundleIdentifier.isEmpty ? app.bundlePath : app.bundleIdentifier, size: 10, color: .secondaryLabelColor)
+                sub.lineBreakMode = .byTruncatingTail
+                var views: [NSView] = [icon, stack([name, sub], spacing: 1), spacer()]
+                if app.isRunning {
+                    views.append(makeBadge("运行中", color: MibivuTheme.accentBright))
+                }
+                return horizontal(views, spacing: 7)
+            case "version":
+                let field = label(app.version, size: 11, color: .secondaryLabelColor, monospaced: true)
+                field.lineBreakMode = .byTruncatingTail
+                return field
+            case "bundle":
+                let field = label(Format.diskSize(app.bundleSizeBytes), size: 11, monospaced: true)
+                field.alignment = .right
+                return field
+            case "related":
+                let field = label(Format.diskSize(app.relatedSizeBytes), size: 11, color: app.relatedSizeBytes > 0 ? .labelColor : .tertiaryLabelColor, monospaced: true)
+                field.alignment = .right
+                return field
+            default:
+                let field = label(Format.diskSize(app.totalSizeBytes), size: 11, weight: .semibold, monospaced: true)
+                field.alignment = .right
+                return field
+            }
+        }
+
+        guard let file = selectedApp?.relatedFiles[row] else { return nil }
+        switch colID {
+        case "check":
+            let cb = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleRelatedCheck(_:)))
+            cb.tag = row
+            cb.controlSize = .small
+            cb.state = file.isSelected ? .on : .off
+            return cb
+        case "kind":
+            let color: NSColor = file.kind.isCacheLike ? MibivuTheme.accentBright : .secondaryLabelColor
+            return makeBadge(file.kind.label, color: color)
+        case "name":
+            let name = label(file.name, size: 11, weight: .medium)
+            name.lineBreakMode = .byTruncatingTail
+            let path = label(file.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"), size: 10, color: .secondaryLabelColor)
+            path.lineBreakMode = .byTruncatingMiddle
+            let view = stack([name, path], spacing: 1)
+            view.toolTip = file.path
+            return view
+        case "size":
+            let field = label(Format.diskSize(file.sizeBytes), size: 11, weight: .medium, monospaced: true)
+            field.alignment = .right
+            return field
+        default:
+            let btn = makeInlineButton("", symbol: "folder", target: self, action: #selector(revealRelatedFile(_:)))
+            btn.tag = row
+            btn.toolTip = "在访达中显示"
+            return btn
+        }
+    }
+}

@@ -1,9 +1,63 @@
 import AppKit
+import DiskCore
 import RecorderCore
 
 @MainActor
 final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    private enum Module: Int, CaseIterable {
+        case recorder = 0
+        case diskCleaner = 1
+        case appManager = 2
+        case spaceLens = 3
+        case agentInspector = 4
+
+        var title: String {
+            switch self {
+            case .recorder: "性能录制"
+            case .diskCleaner: "磁盘清理"
+            case .appManager: "软件管理"
+            case .spaceLens: "空间透视"
+            case .agentInspector: "AI Agent 检查"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .recorder: "waveform.path.ecg"
+            case .diskCleaner: "sparkles"
+            case .appManager: "square.grid.2x2"
+            case .spaceLens: "square.grid.3x3.topleft.filled"
+            case .agentInspector: "sparkles.rectangle.stack"
+            }
+        }
+
+        var sidebarTip: String {
+            switch self {
+            case .recorder: ""
+            case .diskCleaner: "所有常规缓存与大文件默认安全移至废纸篓；仅废纸篓内项目清理时永久删除。"
+            case .appManager: "自动关联 ~/Library 下的缓存、配置、容器与日志，彻底清理应用残留。"
+            case .spaceLens: "单击矩形色块下钻子目录，双击或右键可在访达中定位或移至废纸篓。"
+            case .agentInspector: "只读巡检 Claude Code / Desktop 的配置、MCP、缓存、进程与安全基线，清理项默认安全移至废纸篓。"
+            }
+        }
+    }
+
     private let recorder: RecorderController
+    private var activeModule: Module = .recorder
+    private var navButtons: [Module: SidebarNavButton] = [:]
+    private var recorderSidebarSection: NSView!
+    private var diskSidebarSection: NSView!
+    private let sidebarDiskBar = CapacityBarView()
+    private let sidebarDiskTitle = label("主卷存储", size: 12, weight: .semibold)
+    private let sidebarDiskDetail = label("—", size: 11, color: .secondaryLabelColor, monospaced: true)
+    private let sidebarDiskAvailable = label("—", size: 11, weight: .medium, color: MibivuTheme.accentBright, monospaced: true)
+    private let sidebarModuleTip = label("", size: 11, color: .secondaryLabelColor)
+
+    private var recorderWorkspaceView: NSView!
+    private let diskCleanerView = DiskCleanerView()
+    private let appManagerView = AppManagerView()
+    private let spaceLensView = SpaceLensView()
+    private let agentInspectorView = AgentInspectorView()
     private var historySheet: HistorySheet?
     private let chart = TimelineView()
     private let search = NSSearchField()
@@ -60,14 +114,26 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         recorder.onApps = { [weak self] in self?.reloadApps() }
         recorder.onUpdate = { [weak self] in self?.publish() }
         recorder.onHistoryChange = { [weak self] in self?.historySheet?.refresh() }
+        diskCleanerView.onDiskChanged = { [weak self] in self?.refreshSidebarDiskInfo() }
+        appManagerView.onDiskChanged = { [weak self] in self?.refreshSidebarDiskInfo() }
+        spaceLensView.onDiskChanged = { [weak self] in self?.refreshSidebarDiskInfo() }
+        agentInspectorView.onDiskChanged = { [weak self] in self?.refreshSidebarDiskInfo() }
         recorder.watchApplications()
+        refreshSidebarDiskInfo()
+        switchModule(.recorder)
         publish()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func dispose() { recorder.dispose() }
+    func dispose() {
+        recorder.dispose()
+        diskCleanerView.cancelTasks()
+        appManagerView.cancelTasks()
+        spaceLensView.cancelTasks()
+        agentInspectorView.cancelTasks()
+    }
     var needsHistoryFlush: Bool { recorder.needsHistoryFlush }
     func finishForTermination() async -> Bool { await recorder.finishForTermination() }
 
@@ -78,7 +144,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         let sidebar = makeSidebar()
         let divider = NSBox()
         divider.boxType = .separator
-        let content = makeWorkspace()
+        let content = makeWorkspaceContainer()
         for view in [sidebar, divider, content] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
@@ -112,8 +178,25 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         logo.widthAnchor.constraint(equalToConstant: 34).isActive = true
         logo.heightAnchor.constraint(equalToConstant: 34).isActive = true
         let wordmark = stack([label("Mibivu", size: 20, weight: .bold),
-                              label("性能录制与多应用对比", size: 11, color: .secondaryLabelColor)], spacing: 2)
+                              label("性能录制与磁盘管理", size: 11, color: .secondaryLabelColor)], spacing: 2)
         let brand = horizontal([logo, wordmark], spacing: 7)
+
+        // 4-module navigation
+        var moduleButtons: [NSView] = []
+        for module in Module.allCases {
+            let btn = SidebarNavButton(title: module.title, symbol: module.symbol) { [weak self] in
+                self?.switchModule(module)
+            }
+            navButtons[module] = btn
+            moduleButtons.append(btn)
+        }
+        let navStack = stack(moduleButtons, spacing: 4)
+        stretchHorizontally(navStack)
+
+        let navDivider = NSBox()
+        navDivider.boxType = .separator
+
+        // Recorder-specific sidebar section
         search.placeholderString = "搜索正在运行的应用"
         search.delegate = self
         search.sendsSearchStringImmediately = true
@@ -147,10 +230,94 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         historyButton.imagePosition = .imageLeading
         let bottom = stack([historyButton, openButton], spacing: 6)
         stretchHorizontally(bottom)
-        let content = stack([brand, search, filterBar, section, list, appCount, bottom], spacing: 10)
+
+        let recorderStack = stack([search, filterBar, section, list, appCount, bottom], spacing: 9)
+        stretchHorizontally(recorderStack)
+        recorderSidebarSection = recorderStack
+
+        // Disk utility sidebar section (volume card + contextual tip)
+        sidebarDiskBar.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        let refreshDisk = NSButton(
+            image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新磁盘容量") ?? NSImage(),
+            target: self,
+            action: #selector(handleRefreshDisk)
+        )
+        refreshDisk.bezelStyle = .accessoryBarAction
+        let diskHeader = horizontal([sidebarDiskTitle, spacer(), refreshDisk], spacing: 6)
+        let diskCardInner = stack([diskHeader, sidebarDiskBar, sidebarDiskDetail, sidebarDiskAvailable], spacing: 7)
+        stretchHorizontally(diskCardInner)
+        let diskCard = boxed(diskCardInner, inset: 11)
+
+        sidebarModuleTip.maximumNumberOfLines = 4
+        sidebarModuleTip.lineBreakMode = .byWordWrapping
+        let tipCard = boxed(sidebarModuleTip, inset: 11)
+
+        let diskSpacer = NSView()
+        diskSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
+        let diskStack = stack([diskCard, tipCard, diskSpacer], spacing: 10)
+        stretchHorizontally(diskStack)
+        diskSidebarSection = diskStack
+
+        let content = stack([brand, navStack, navDivider, recorderSidebarSection, diskSidebarSection], spacing: 11)
+        content.detachesHiddenViews = true
         stretchHorizontally(content)
         panel.pin(content, inset: 16)
         return panel
+    }
+
+    private func makeWorkspaceContainer() -> NSView {
+        let container = NSView()
+        recorderWorkspaceView = makeWorkspace()
+        for view in [recorderWorkspaceView!, diskCleanerView, appManagerView, spaceLensView, agentInspectorView] {
+            container.pin(view, inset: 0)
+        }
+        return container
+    }
+
+    private func switchModule(_ module: Module) {
+        activeModule = module
+        for (item, button) in navButtons {
+            button.isSelected = (item == module)
+        }
+        recorderSidebarSection.isHidden = module != .recorder
+        diskSidebarSection.isHidden = module == .recorder
+        sidebarModuleTip.stringValue = module.sidebarTip
+
+        recorderWorkspaceView.isHidden = module != .recorder
+        diskCleanerView.isHidden = module != .diskCleaner
+        appManagerView.isHidden = module != .appManager
+        spaceLensView.isHidden = module != .spaceLens
+        agentInspectorView.isHidden = module != .agentInspector
+
+        switch module {
+        case .recorder:
+            break
+        case .diskCleaner:
+            refreshSidebarDiskInfo()
+            diskCleanerView.activateIfNeeded()
+        case .appManager:
+            refreshSidebarDiskInfo()
+            appManagerView.activateIfNeeded()
+        case .spaceLens:
+            refreshSidebarDiskInfo()
+            spaceLensView.activateIfNeeded()
+        case .agentInspector:
+            refreshSidebarDiskInfo()
+            agentInspectorView.activateIfNeeded()
+        }
+    }
+
+    @objc private func handleRefreshDisk() {
+        refreshSidebarDiskInfo()
+    }
+
+    private func refreshSidebarDiskInfo() {
+        guard let info = DiskVolumeInfo.current() else { return }
+        sidebarDiskTitle.stringValue = info.volumeName
+        sidebarDiskBar.ratio = info.usedRatio
+        sidebarDiskBar.fillColor = info.usedRatio > 0.88 ? MibivuTheme.danger : (info.usedRatio > 0.75 ? MibivuTheme.warning : MibivuTheme.accentBright)
+        sidebarDiskDetail.stringValue = "已用 \(Format.diskSize(info.usedBytes)) / \(Format.diskSize(info.totalBytes))"
+        sidebarDiskAvailable.stringValue = "可用空间  \(Format.diskSize(info.availableBytes))"
     }
 
     private func makeWorkspace() -> NSView {

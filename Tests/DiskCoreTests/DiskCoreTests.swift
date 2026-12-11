@@ -1,0 +1,174 @@
+import Foundation
+import Testing
+@testable import DiskCore
+
+@Suite("DiskCoreTests")
+struct DiskCoreTests {
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mibivu-diskcore-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func writeBytes(_ count: Int, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0xAB, count: count).write(to: url)
+    }
+
+    @Test("SafeTrash blocks protected system and home directories")
+    func safeTrashProtectsCriticalPaths() throws {
+        let fakeHome = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        #expect(SafeTrash.isProtected(path: "/", homeDirectory: fakeHome))
+        #expect(SafeTrash.isProtected(path: "/System", homeDirectory: fakeHome))
+        #expect(SafeTrash.isProtected(path: "/System/Applications/Safari.app", homeDirectory: fakeHome))
+        #expect(SafeTrash.isProtected(path: "/Applications", homeDirectory: fakeHome))
+        #expect(SafeTrash.isProtected(path: fakeHome.path, homeDirectory: fakeHome))
+        #expect(SafeTrash.isProtected(path: fakeHome.appendingPathComponent("Library").path, homeDirectory: fakeHome))
+        #expect(!SafeTrash.isProtected(path: fakeHome.appendingPathComponent("Library/Caches/com.example.app").path, homeDirectory: fakeHome))
+    }
+
+    @Test("DiskCleaner scans mock home categories and permanently removes trash items")
+    func diskCleanerScansAndCleansMockHome() async throws {
+        let fakeHome = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        try writeBytes(16_384, to: fakeHome.appendingPathComponent("Library/Caches/com.example.demo/cache.bin"))
+        try writeBytes(8_192, to: fakeHome.appendingPathComponent("Library/Logs/DemoApp/app.log"))
+        try writeBytes(12_288, to: fakeHome.appendingPathComponent("Library/Caches/Google/Chrome/data.bin"))
+        try writeBytes(20_480, to: fakeHome.appendingPathComponent("Library/Developer/Xcode/DerivedData/Build/a.o"))
+        try writeBytes(4_096, to: fakeHome.appendingPathComponent(".Trash/old-file.txt"))
+        try writeBytes(8_192, to: fakeHome.appendingPathComponent("Downloads/Installer.dmg"))
+
+        let cleaner = DiskCleaner(largeDownloadThresholdBytes: 1_000_000)
+        let categories = await cleaner.scan(homeDirectory: fakeHome)
+        let byCategory = Dictionary(uniqueKeysWithValues: categories.map { ($0.category, $0) })
+
+        #expect(byCategory[.userCaches]?.items.map(\.name) == ["com.example.demo"])
+        #expect(byCategory[.appLogs]?.items.map(\.name) == ["DemoApp"])
+        #expect(byCategory[.browserCaches]?.items.count == 1)
+        #expect(byCategory[.developerCaches]?.items.count == 1)
+        #expect(byCategory[.trash]?.items.map(\.name) == ["old-file.txt"])
+        #expect(byCategory[.trash]?.items.first?.permanentDelete == true)
+        #expect(byCategory[.largeDownloads]?.items.map(\.name) == ["Installer.dmg"])
+        #expect(byCategory[.largeDownloads]?.items.first?.isSelected == false)
+
+        // Clean only the trash item (permanent delete inside temp dir so it does not pollute real user Trash)
+        let trashItems = byCategory[.trash]?.items ?? []
+        let report = await cleaner.clean(items: trashItems, homeDirectory: fakeHome)
+        #expect(report.removedCount == 1)
+        #expect(report.failures.isEmpty)
+        #expect(report.freedBytes > 0)
+        #expect(!FileManager.default.fileExists(atPath: fakeHome.appendingPathComponent(".Trash/old-file.txt").path))
+    }
+
+    @Test("AppManager discovers mock app bundle and associated Library files")
+    func appManagerScansMockAppAndRelatedFiles() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        let appURL = appsDir.appendingPathComponent("DemoTool.app", isDirectory: true)
+        let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+
+        let plist: [String: Any] = [
+            "CFBundleDisplayName": "Demo Tool",
+            "CFBundleIdentifier": "com.example.demotool",
+            "CFBundleShortVersionString": "1.2.3"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: contentsURL.appendingPathComponent("Info.plist"))
+        try writeBytes(32_768, to: contentsURL.appendingPathComponent("MacOS/DemoTool"))
+
+        // Create associated Library files
+        try writeBytes(16_384, to: fakeHome.appendingPathComponent("Library/Caches/com.example.demotool/c.dat"))
+        try writeBytes(8_192, to: fakeHome.appendingPathComponent("Library/Application Support/Demo Tool/db.sqlite"))
+        try writeBytes(4_096, to: fakeHome.appendingPathComponent("Library/Preferences/com.example.demotool.plist"))
+
+        let manager = AppManager()
+        let apps = await manager.scanInstalledApps(
+            applicationDirs: [appsDir],
+            homeDirectory: fakeHome,
+            runningBundleIDs: ["com.example.demotool"]
+        )
+
+        #expect(apps.count == 1)
+        let app = try #require(apps.first)
+        #expect(app.name == "Demo Tool")
+        #expect(app.bundleIdentifier == "com.example.demotool")
+        #expect(app.version == "1.2.3")
+        #expect(app.isRunning == true)
+        #expect(app.bundleSizeBytes > 0)
+        #expect(app.relatedFiles.count == 3)
+        #expect(app.cacheSizeBytes > 0)
+        #expect(app.totalSizeBytes == app.bundleSizeBytes + app.relatedSizeBytes)
+    }
+
+    @Test("SpaceScanner builds hierarchy and removing(path:) updates ancestor totals")
+    func spaceScannerBuildsTreeAndUpdatesOnRemoval() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let subA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let subB = root.appendingPathComponent("Beta", isDirectory: true)
+        try writeBytes(40_960, to: subA.appendingPathComponent("large.bin"))
+        try writeBytes(8_192, to: subA.appendingPathComponent("small.bin"))
+        try writeBytes(16_384, to: subB.appendingPathComponent("mid.bin"))
+
+        let scanner = SpaceScanner()
+        let tree = await scanner.scan(rootURL: root)
+
+        #expect(tree.isDirectory)
+        #expect(tree.children.count == 2)
+        #expect(tree.children.first?.name == "Alpha")
+        #expect(tree.fileCount == 3)
+
+        let alphaPath = subA.resolvingSymlinksInPath().standardizedFileURL.path
+        let trail = tree.breadcrumbTrail(to: alphaPath)
+        #expect(trail.count == 2)
+        #expect(trail.last?.name == "Alpha")
+
+        let largeFilePath = subA.appendingPathComponent("large.bin").resolvingSymlinksInPath().standardizedFileURL.path
+        let updated = try #require(tree.removing(path: largeFilePath))
+        #expect(updated.fileCount == 2)
+        #expect(updated.sizeBytes < tree.sizeBytes)
+        #expect(updated.children.first?.name == "Beta")
+    }
+
+    @Test("TreemapLayout fills bounds without overflow and aggregates excess nodes")
+    func treemapLayoutFillsBoundsAndAggregates() {
+        let nodes: [SpaceNode] = (1...50).map { (i: Int) -> SpaceNode in
+            let size = UInt64((51 - i) * 1_000)
+            return SpaceNode(
+                name: "Item \(i)",
+                path: "/tmp/item-\(i)",
+                sizeBytes: size,
+                isDirectory: i.isMultiple(of: 2),
+                fileCount: 1
+            )
+        }
+
+        let width = 800.0
+        let height = 400.0
+        let tiles = TreemapLayout.compute(nodes: nodes, width: width, height: height, maxTiles: 20)
+
+        #expect(tiles.count == 20)
+        #expect(tiles.last?.isAggregatedOther == true)
+
+        var totalArea = 0.0
+        for tile in tiles {
+            #expect(tile.x >= -0.01)
+            #expect(tile.y >= -0.01)
+            #expect(tile.width >= 0)
+            #expect(tile.height >= 0)
+            #expect(tile.x + tile.width <= width + 0.5)
+            #expect(tile.y + tile.height <= height + 0.5)
+            totalArea += tile.width * tile.height
+        }
+        #expect(abs(totalArea - width * height) < width * height * 0.02)
+    }
+}

@@ -1,0 +1,456 @@
+import AppKit
+import DiskCore
+
+@MainActor
+final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    var onDiskChanged: (() -> Void)?
+
+    private let scanner = SpaceScanner(maxDepth: 10)
+    private var rootNode: SpaceNode?
+    private var currentPath: String?
+    private var selectedRootURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    private var isScanning = false
+    private var hasScannedOnce = false
+    private var activeTask: Task<Void, Never>?
+
+    private let treemap = TreemapView()
+    private let childTable = NSTableView()
+    private let breadcrumbStack = NSStackView()
+    private let backButton = NSButton()
+    private let scanButton = NSButton()
+    private let chooseDirButton = NSButton()
+    private let progressBar = NSProgressIndicator()
+    private let statusLabel = label("选择目录并扫描，透视文件夹与大文件的空间占比", size: 12, color: .secondaryLabelColor)
+    private let currentSummary = label("", size: 12, weight: .medium, color: .secondaryLabelColor, monospaced: true)
+    private let diskBar = CapacityBarView()
+    private let diskSummaryLabel = label("", size: 11, color: .secondaryLabelColor, monospaced: true)
+
+    private var currentNode: SpaceNode? {
+        guard let rootNode else { return nil }
+        if let currentPath, let found = rootNode.findNode(at: currentPath) {
+            return found
+        }
+        return rootNode
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        buildUI()
+        refreshVolumeBanner()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func activateIfNeeded() {
+        refreshVolumeBanner()
+        if !hasScannedOnce && !isScanning {
+            startScan(url: selectedRootURL)
+        }
+    }
+
+    func cancelTasks() {
+        activeTask?.cancel()
+        activeTask = nil
+    }
+
+    private func buildUI() {
+        let pane = NSScrollView()
+        pane.drawsBackground = false
+        pane.hasVerticalScroller = true
+        pane.autohidesScrollers = true
+        let doc = ScrollDocumentView()
+        pane.documentView = doc
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
+
+        let icon = NSImageView(image: NSImage(systemSymbolName: "square.grid.3x3.topleft.filled", accessibilityDescription: nil) ?? NSImage())
+        icon.contentTintColor = MibivuTheme.accentBright
+        icon.symbolConfiguration = .init(pointSize: 28, weight: .semibold)
+        icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
+
+        let title = label("空间透视", size: 26, weight: .semibold)
+        let subtitle = label("以矩形树图直观呈现目录空间分布，点击色块逐层下钻，快速定位大文件。", size: 12, color: .secondaryLabelColor)
+        subtitle.lineBreakMode = .byTruncatingTail
+        let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
+
+        chooseDirButton.title = "选择目录…"
+        chooseDirButton.target = self
+        chooseDirButton.action = #selector(chooseFolder)
+        chooseDirButton.bezelStyle = .rounded
+        chooseDirButton.controlSize = .large
+        chooseDirButton.image = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: nil)
+        chooseDirButton.imagePosition = .imageLeading
+        chooseDirButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        scanButton.title = "重新扫描"
+        scanButton.target = self
+        scanButton.action = #selector(toggleScan)
+        scanButton.bezelStyle = .rounded
+        scanButton.controlSize = .large
+        scanButton.bezelColor = MibivuTheme.accent
+        scanButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        scanButton.imagePosition = .imageLeading
+        scanButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let header = horizontal([ident, spacer(), chooseDirButton, scanButton], spacing: 8)
+
+        // Quick target presets + volume banner
+        let homeBtn = makeInlineButton("主目录 ~", symbol: "house", target: self, action: #selector(scanHome))
+        let appsBtn = makeInlineButton("应用程序", symbol: "app.badge", target: self, action: #selector(scanApps))
+        let libBtn = makeInlineButton("资源库", symbol: "books.vertical", target: self, action: #selector(scanLibrary))
+        let dlBtn = makeInlineButton("下载", symbol: "arrow.down.circle", target: self, action: #selector(scanDownloads))
+
+        progressBar.style = .bar
+        progressBar.isIndeterminate = true
+        progressBar.controlSize = .small
+        progressBar.isHidden = true
+        progressBar.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+        let quickBar = horizontal([homeBtn, appsBtn, libBtn, dlBtn, spacer(), progressBar, statusLabel], spacing: 6)
+
+        // Volume capacity strip
+        diskBar.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        let volumeStack = stack([
+            horizontal([label("主卷存储概览", size: 11, weight: .semibold, color: .secondaryLabelColor), spacer(), diskSummaryLabel], spacing: 8),
+            diskBar
+        ], spacing: 6)
+        stretchHorizontally(volumeStack)
+        let volumeBox = panelBox(volumeStack, inset: 10)
+
+        // Breadcrumb bar
+        backButton.title = "上一级"
+        backButton.target = self
+        backButton.action = #selector(goUp)
+        backButton.bezelStyle = .accessoryBarAction
+        backButton.controlSize = .small
+        backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
+        backButton.imagePosition = .imageLeading
+        backButton.isEnabled = false
+
+        breadcrumbStack.orientation = .horizontal
+        breadcrumbStack.alignment = .centerY
+        breadcrumbStack.spacing = 4
+
+        let navBar = horizontal([backButton, breadcrumbStack, spacer(), currentSummary], spacing: 8)
+
+        // Interactive Treemap
+        treemap.heightAnchor.constraint(equalToConstant: 264).isActive = true
+        treemap.onDrillDown = { [weak self] node in
+            self?.drillInto(node)
+        }
+        treemap.onReveal = { node in
+            revealInFinder(node.path)
+        }
+        treemap.onTrash = { [weak self] node in
+            self?.confirmTrash(node)
+        }
+
+        // Children list table
+        configureDataTable(
+            childTable,
+            delegate: self,
+            dataSource: self,
+            columns: [
+                ("name", "名称", 230, true),
+                ("count", "项目数", 72, false),
+                ("share", "占比", 132, false),
+                ("size", "占用空间", 88, false),
+                ("actions", "操作", 82, false)
+            ],
+            rowHeight: 34
+        )
+        childTable.doubleAction = #selector(tableDoubleClicked)
+        childTable.target = self
+
+        let tableHeader = horizontal([
+            label("目录明细（按占用降序 · 双击文件夹可下钻）", size: 13, weight: .semibold),
+            spacer()
+        ], spacing: 8)
+        let tableContent = stack([tableHeader, makeScrollableTable(childTable, height: 224)], spacing: 7)
+        stretchHorizontally(tableContent)
+        let tablePanel = panelBox(tableContent, inset: 10)
+
+        let workspace = stack([header, quickBar, volumeBox, navBar, treemap, tablePanel], spacing: 12)
+        stretchHorizontally(workspace)
+        doc.pin(workspace, inset: 21)
+
+        pin(pane, inset: 0)
+    }
+
+    private func refreshVolumeBanner() {
+        if let info = DiskVolumeInfo.current() {
+            diskBar.ratio = info.usedRatio
+            diskBar.fillColor = info.usedRatio > 0.88 ? MibivuTheme.danger : (info.usedRatio > 0.75 ? MibivuTheme.warning : MibivuTheme.accentBright)
+            diskSummaryLabel.stringValue = "\(info.volumeName)  ·  已用 \(Format.diskSize(info.usedBytes)) / 共 \(Format.diskSize(info.totalBytes))  ·  可用 \(Format.diskSize(info.availableBytes))"
+        }
+    }
+
+    @objc private func scanHome() { startScan(url: FileManager.default.homeDirectoryForCurrentUser) }
+    @objc private func scanApps() { startScan(url: URL(fileURLWithPath: "/Applications")) }
+    @objc private func scanLibrary() { startScan(url: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")) }
+    @objc private func scanDownloads() { startScan(url: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) }
+
+    @objc private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "开始透视"
+        panel.directoryURL = selectedRootURL
+        guard let window else { return }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                self?.startScan(url: url)
+            }
+        }
+    }
+
+    @objc private func toggleScan() {
+        if isScanning {
+            activeTask?.cancel()
+            activeTask = nil
+            isScanning = false
+            treemap.isScanning = false
+            progressBar.stopAnimation(nil)
+            progressBar.isHidden = true
+            scanButton.title = "重新扫描"
+            statusLabel.stringValue = "扫描已停止"
+        } else {
+            startScan(url: selectedRootURL)
+        }
+    }
+
+    private func startScan(url: URL) {
+        activeTask?.cancel()
+        selectedRootURL = url
+        hasScannedOnce = true
+        isScanning = true
+        treemap.isScanning = true
+        treemap.currentNode = nil
+        rootNode = nil
+        currentPath = nil
+        childTable.reloadData()
+        rebuildBreadcrumbs()
+
+        progressBar.isHidden = false
+        progressBar.startAnimation(nil)
+        scanButton.title = "停止扫描"
+        statusLabel.stringValue = "正在扫描 \(url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))…"
+
+        let scanner = self.scanner
+        activeTask = Task {
+            let tree = await Task.detached(priority: .userInitiated) {
+                await scanner.scan(rootURL: url) { progress in
+                    Task { @MainActor [weak self] in
+                        self?.statusLabel.stringValue = "已扫描 \(progress.scannedFiles) 个文件 · \(Format.diskSize(progress.scannedBytes))"
+                    }
+                }
+            }.value
+
+            guard !Task.isCancelled else { return }
+            self.rootNode = tree
+            self.currentPath = tree.path
+            self.isScanning = false
+            self.treemap.isScanning = false
+            self.progressBar.stopAnimation(nil)
+            self.progressBar.isHidden = true
+            self.scanButton.title = "重新扫描"
+            self.statusLabel.stringValue = "扫描完成 · 共 \(tree.fileCount) 个文件 · \(Format.diskSize(tree.sizeBytes))"
+            self.refreshVolumeBanner()
+            self.publishCurrentNode()
+        }
+    }
+
+    private func drillInto(_ node: SpaceNode) {
+        guard node.isDirectory, !node.children.isEmpty else { return }
+        currentPath = node.path
+        publishCurrentNode()
+    }
+
+    @objc private func goUp() {
+        guard let rootNode, let currentPath else { return }
+        let trail = rootNode.breadcrumbTrail(to: currentPath)
+        guard trail.count >= 2 else { return }
+        self.currentPath = trail[trail.count - 2].path
+        publishCurrentNode()
+    }
+
+    @objc private func breadcrumbClicked(_ sender: NSButton) {
+        guard let path = sender.identifier?.rawValue else { return }
+        currentPath = path
+        publishCurrentNode()
+    }
+
+    private func publishCurrentNode() {
+        let node = currentNode
+        treemap.currentNode = node
+        childTable.reloadData()
+        rebuildBreadcrumbs()
+
+        if let node {
+            currentSummary.stringValue = "\(Format.diskSize(node.sizeBytes))  ·  \(node.children.count) 个直接子项"
+        } else {
+            currentSummary.stringValue = ""
+        }
+    }
+
+    private func rebuildBreadcrumbs() {
+        for view in breadcrumbStack.arrangedSubviews {
+            breadcrumbStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        guard let rootNode, let currentPath else {
+            backButton.isEnabled = false
+            return
+        }
+        let trail = rootNode.breadcrumbTrail(to: currentPath)
+        backButton.isEnabled = trail.count > 1
+
+        // Keep at most last 5 segments visible to avoid overflow
+        let visible = trail.count > 5 ? Array(trail.suffix(5)) : trail
+        if trail.count > 5 {
+            breadcrumbStack.addArrangedSubview(label("…", size: 11, color: .tertiaryLabelColor))
+            breadcrumbStack.addArrangedSubview(label("›", size: 11, color: .tertiaryLabelColor))
+        }
+        for (idx, node) in visible.enumerated() {
+            if idx > 0 {
+                breadcrumbStack.addArrangedSubview(label("›", size: 11, color: .tertiaryLabelColor))
+            }
+            let btn = NSButton(title: node.name, target: self, action: #selector(breadcrumbClicked(_:)))
+            btn.bezelStyle = .accessoryBarAction
+            btn.controlSize = .small
+            btn.identifier = NSUserInterfaceItemIdentifier(node.path)
+            btn.font = .systemFont(ofSize: 11, weight: idx == visible.count - 1 ? .semibold : .regular)
+            breadcrumbStack.addArrangedSubview(btn)
+        }
+    }
+
+    private func confirmTrash(_ node: SpaceNode) {
+        guard let window else { return }
+        if SafeTrash.isProtected(path: node.path) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "受保护的目录"
+            alert.informativeText = "「\(node.path)」是系统或用户关键根目录，不允许直接删除。"
+            alert.addButton(withTitle: "知道了")
+            alert.beginSheetModal(for: window, completionHandler: nil)
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "将「\(node.name)」移到废纸篓？"
+        alert.informativeText = "占用空间约 \(Format.diskSize(node.sizeBytes))（\(node.path)）。移到废纸篓后可在访达中恢复。"
+        alert.addButton(withTitle: "移到废纸篓").hasDestructiveAction = true
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor in
+                self?.performTrash(node)
+            }
+        }
+    }
+
+    private func performTrash(_ node: SpaceNode) {
+        do {
+            try SafeTrash.remove(path: node.path, permanent: false)
+            if let rootNode {
+                self.rootNode = rootNode.removing(path: node.path)
+            }
+            statusLabel.stringValue = "已将「\(node.name)」移至废纸篓（\(Format.diskSize(node.sizeBytes))）"
+            refreshVolumeBanner()
+            publishCurrentNode()
+            onDiskChanged?()
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "无法移到废纸篓"
+            alert.informativeText = error.localizedDescription
+            if let window { alert.beginSheetModal(for: window, completionHandler: nil) }
+        }
+    }
+
+    @objc private func tableDoubleClicked() {
+        let row = childTable.clickedRow
+        guard let children = currentNode?.children, children.indices.contains(row) else { return }
+        let node = children[row]
+        if node.isDirectory && !node.children.isEmpty {
+            drillInto(node)
+        } else {
+            revealInFinder(node.path)
+        }
+    }
+
+    @objc private func rowReveal(_ sender: NSButton) {
+        let row = sender.tag
+        guard let children = currentNode?.children, children.indices.contains(row) else { return }
+        revealInFinder(children[row].path)
+    }
+
+    @objc private func rowTrash(_ sender: NSButton) {
+        let row = sender.tag
+        guard let children = currentNode?.children, children.indices.contains(row) else { return }
+        confirmTrash(children[row])
+    }
+
+    // MARK: - NSTableViewDataSource / Delegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        currentNode?.children.count ?? 0
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let current = currentNode, current.children.indices.contains(row) else { return nil }
+        let node = current.children[row]
+        let colID = tableColumn?.identifier.rawValue ?? ""
+
+        switch colID {
+        case "name":
+            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: node.path))
+            icon.imageScaling = .scaleProportionallyUpOrDown
+            icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            let name = label(node.name, size: 12, weight: node.isDirectory ? .medium : .regular)
+            name.lineBreakMode = .byTruncatingTail
+            var views: [NSView] = [icon, name, spacer()]
+            if node.isDirectory && !node.children.isEmpty {
+                let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) ?? NSImage())
+                chevron.contentTintColor = .tertiaryLabelColor
+                chevron.widthAnchor.constraint(equalToConstant: 10).isActive = true
+                views.append(chevron)
+            }
+            let cell = horizontal(views, spacing: 7)
+            cell.toolTip = node.path
+            return cell
+        case "count":
+            let text = node.isDirectory ? "\(node.fileCount) 项" : "文件"
+            return label(text, size: 11, color: .secondaryLabelColor, monospaced: true)
+        case "share":
+            let total = max(1, current.sizeBytes)
+            let ratio = Double(node.sizeBytes) / Double(total)
+            let bar = CapacityBarView()
+            bar.ratio = ratio
+            bar.fillColor = MibivuTheme.accentBright
+            bar.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            bar.heightAnchor.constraint(equalToConstant: 6).isActive = true
+            let pct = label(Format.percent(ratio), size: 11, color: .secondaryLabelColor, monospaced: true)
+            return horizontal([bar, pct], spacing: 6)
+        case "size":
+            let field = label(Format.diskSize(node.sizeBytes), size: 11, weight: .medium, monospaced: true)
+            field.alignment = .right
+            return field
+        default:
+            let reveal = makeInlineButton("", symbol: "folder", target: self, action: #selector(rowReveal(_:)))
+            reveal.tag = row
+            reveal.toolTip = "在访达中显示"
+            let trash = makeInlineButton("", symbol: "trash", target: self, action: #selector(rowTrash(_:)))
+            trash.tag = row
+            trash.toolTip = "移到废纸篓"
+            trash.contentTintColor = MibivuTheme.danger
+            return horizontal([reveal, trash], spacing: 4)
+        }
+    }
+}
