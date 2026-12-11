@@ -40,18 +40,22 @@
 swift test
 
 # 开发调试：一键增量构建 debug 版并启动（加 --fg 可在前台看终端日志）
-./Scripts/dev.sh
+./dev.sh
 
-# 本地安装/更新：一键编译 release 版并替换 /Applications/Mibivu.app 后启动
-./Scripts/install-app.sh
+# 发布构建：生成 dist/Mibivu.app；发现同 Bundle ID 的已安装副本时安全替换并启动
+./release.sh
 ```
+
+`release.sh` 默认检查 `/Applications` 与 `~/Applications`。没有已安装副本时只保留构建产物；两处都有副本时会提示使用 `--dir` 指定目标。替换前会备份旧版本，复制或校验失败时自动恢复，应用数据不受影响。
 
 常用选项：
 
+- **前台查看开发日志**：`./dev.sh --fg`；也支持 `--debug`、`--release`
+- **指定更新目录**：`./release.sh --dir ~/Applications`（支持 `--no-launch`、`--force`）
+- **目标目录没有旧副本时全新安装**：`./release.sh --install --dir ~/Applications`
 - **仅构建到 `dist/Mibivu.app`**：`./Scripts/build-app.sh`
-- **安装到自定义目录**（如用户目录）：`./Scripts/install-app.sh --dir ~/Applications`（支持 `--no-launch`、`--force`）
-- **通用二进制（Apple Silicon + Intel）**：`MIBIVU_UNIVERSAL=1 ./Scripts/build-app.sh`
-- **生成压缩包与 SHA-256 校验文件**：`MIBIVU_VERSION=0.2.0 MIBIVU_ARCHIVE=1 ./Scripts/build-app.sh`
+- **通用二进制（Apple Silicon + Intel）**：`MIBIVU_UNIVERSAL=1 ./Scripts/build-app.sh`（同样适用于 `./release.sh`）
+- **生成压缩包与 SHA-256 校验文件**：`MIBIVU_VERSION=0.2.0 MIBIVU_ARCHIVE=1 ./Scripts/build-app.sh`（同样适用于 `./release.sh`）
 
 图标来源与命名记录见 [设计记录](Assets/DESIGN.md)。
 
