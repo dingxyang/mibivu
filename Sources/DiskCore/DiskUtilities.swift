@@ -52,6 +52,13 @@ public enum FileSizeScanner {
     public struct Measurement: Sendable {
         public let bytes: UInt64
         public let itemCount: Int
+        public let skippedCount: Int
+
+        init(bytes: UInt64, itemCount: Int, skippedCount: Int = 0) {
+            self.bytes = bytes
+            self.itemCount = itemCount
+            self.skippedCount = skippedCount
+        }
     }
 
     private static let measureKeys: [URLResourceKey] = [
@@ -71,7 +78,7 @@ public enum FileSizeScanner {
     public static func measure(url: URL, checkCancellation: Bool = true) -> Measurement {
         let fm = FileManager.default
         guard let values = try? url.resourceValues(forKeys: measureKeySet) else {
-            return Measurement(bytes: 0, itemCount: 0)
+            return Measurement(bytes: 0, itemCount: 0, skippedCount: 1)
         }
         if values.isSymbolicLink == true {
             return Measurement(bytes: 0, itemCount: 1)
@@ -81,13 +88,14 @@ public enum FileSizeScanner {
             return Measurement(bytes: size, itemCount: 1)
         }
 
+        var skipped = 0
         guard let enumerator = fm.enumerator(
             at: url,
             includingPropertiesForKeys: measureKeys,
             options: [],
-            errorHandler: { _, _ in true }
+            errorHandler: { _, _ in skipped += 1; return true }
         ) else {
-            return Measurement(bytes: 0, itemCount: 0)
+            return Measurement(bytes: 0, itemCount: 0, skippedCount: 1)
         }
 
         var totalBytes: UInt64 = 0
@@ -97,7 +105,10 @@ public enum FileSizeScanner {
             if checkCancellation && (count & 0xFF) == 0 && Task.isCancelled {
                 break
             }
-            guard let itemValues = try? next.resourceValues(forKeys: measureKeySet) else { continue }
+            guard let itemValues = try? next.resourceValues(forKeys: measureKeySet) else {
+                skipped += 1
+                continue
+            }
             if itemValues.isSymbolicLink == true {
                 if itemValues.isDirectory == true {
                     enumerator.skipDescendants()
@@ -115,7 +126,7 @@ public enum FileSizeScanner {
                 totalBytes &+= allocatedSize(from: itemValues)
             }
         }
-        return Measurement(bytes: totalBytes, itemCount: max(1, count))
+        return Measurement(bytes: totalBytes, itemCount: skipped == 0 ? max(1, count) : count, skippedCount: skipped)
     }
 
     public static func allocatedSize(from values: URLResourceValues) -> UInt64 {

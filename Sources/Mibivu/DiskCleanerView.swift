@@ -3,6 +3,8 @@ import DiskCore
 
 @MainActor
 final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    var initialFocus: NSView { categoryTable }
+
     var onDiskChanged: (() -> Void)?
 
     private let cleaner = DiskCleaner()
@@ -17,7 +19,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     private let selectSafeButton = NSButton()
     private let clearChecksButton = NSButton()
     private let progressBar = NSProgressIndicator()
-    private let statusLabel = label("点击「开始扫描」检测可释放的缓存、日志与废纸篓空间", size: 12, color: .secondaryLabelColor)
+    private let statusLabel = label("点击「开始扫描」检测可清理的缓存、日志与废纸篓空间", size: 12, color: .secondaryLabelColor)
 
     private let totalCard = MetricCard("扫描可清理总量", detail: "所有分类合计")
     private let selectedCard = MetricCard("已选清理大小", detail: "勾选项目合计")
@@ -76,7 +78,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
-        let title = label("磁盘清理", size: 26, weight: .semibold)
+        let title = label("磁盘清理", size: MibivuTheme.pageTitleSize, weight: .semibold)
         let subtitle = label("扫描应用缓存、日志、浏览器缓存、构建产物与废纸篓，安全释放磁盘空间。", size: 12, color: .secondaryLabelColor)
         subtitle.lineBreakMode = .byTruncatingTail
         let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
@@ -217,7 +219,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         totalCard.valueLabel.stringValue = Format.diskSize(totalBytes)
         totalCard.detailLabel.stringValue = "\(nonEmptyCats) 个分类有可清理项"
         selectedCard.valueLabel.stringValue = Format.diskSize(selectedBytes)
-        selectedCard.detailLabel.stringValue = selectedBytes > 0 ? "准备释放空间" : "请勾选要清理的项目"
+        selectedCard.detailLabel.stringValue = selectedBytes > 0 ? "所选项目大小" : "请勾选要清理的项目"
         itemCountCard.valueLabel.stringValue = "\(selectedCount) 项"
 
         cleanButton.isEnabled = !isBusy && selectedCount > 0
@@ -295,9 +297,9 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         alert.messageText = "确认清理选中的 \(selectedItems.count) 个项目？"
         var infoText: String
         if permanentCount > 0 {
-            infoText = "预计释放 \(Format.diskSize(totalBytes))。其中 \(permanentCount) 项来自废纸篓将被永久删除，其余项目将移入废纸篓。"
+            infoText = "所选项目共 \(Format.diskSize(totalBytes))。其中 \(permanentCount) 项来自废纸篓将被永久删除，其余项目将移入废纸篓。"
         } else {
-            infoText = "预计释放 \(Format.diskSize(totalBytes))。所有选中项目将安全移入废纸篓，需要时可在废纸篓中恢复。"
+            infoText = "所选项目共 \(Format.diskSize(totalBytes))。所有选中项目将安全移入废纸篓，清倒废纸篓前仍占用空间。"
         }
         if !runningBrowsers.isEmpty {
             infoText += "\n\n注意：检测到 \(runningBrowsers.joined(separator: "、")) 正在运行，建议先退出对应浏览器再清理缓存。"
@@ -343,11 +345,11 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             self.progressBar.stopAnimation(nil)
             self.progressBar.isHidden = true
 
-            if report.failures.isEmpty {
-                self.statusLabel.stringValue = "清理完成 · 已处理 \(report.removedCount) 项，释放约 \(Format.diskSize(report.freedBytes))"
-            } else {
-                self.statusLabel.stringValue = "已清理 \(report.removedCount) 项（释放 \(Format.diskSize(report.freedBytes))），\(report.failures.count) 项因权限或占用跳过"
-            }
+            self.statusLabel.stringValue = cleanupSummary(
+                moved: report.movedCount, bytes: report.movedBytes, failed: report.failures.count,
+                deleted: report.deletedCount, deletedBytes: report.deletedBytes
+            )
+            showCleanupFailures(report.failures.map { ($0.item.path, $0.reason) }, in: self.window)
 
             self.refreshDiskCard()
             self.categoryTable.reloadData()

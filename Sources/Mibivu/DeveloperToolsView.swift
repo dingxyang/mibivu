@@ -2,6 +2,8 @@ import AppKit
 
 @MainActor
 final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    var initialFocus: NSView { table }
+
     private let table = NSTableView()
     private let status = label("", size: 12, color: .secondaryLabelColor)
     private var entries: [DeveloperToolEntry] = []
@@ -10,7 +12,7 @@ final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelega
     init() {
         super.init(frame: .zero)
         let refresh = makeActionButton("刷新", symbol: "arrow.clockwise", target: self, action: #selector(rescan))
-        let header = horizontal([label("本地开发工具", size: 26, weight: .semibold), spacer(), status, refresh], spacing: 12)
+        let header = horizontal([label("本地开发工具", size: MibivuTheme.pageTitleSize, weight: .semibold), spacer(), status, refresh], spacing: 12)
         configureDataTable(table, delegate: self, dataSource: self, columns: [
             ("tool", "工具", 70, false), ("version", "版本", 160, true),
             ("relationship", "管理来源与用途", 168, true), ("path", "位置", 285, true)

@@ -3,6 +3,8 @@ import DiskCore
 
 @MainActor
 final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    var initialFocus: NSView { searchField }
+
     var onDiskChanged: (() -> Void)?
 
     private enum SortMode: Int {
@@ -93,7 +95,7 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
-        let title = label("软件管理", size: 26, weight: .semibold)
+        let title = label("软件管理", size: MibivuTheme.pageTitleSize, weight: .semibold)
         let subtitle = label("查看已安装应用体积与 ~/Library 关联数据，支持一键清缓存与彻底卸载。", size: 12, color: .secondaryLabelColor)
         subtitle.lineBreakMode = .byTruncatingTail
         let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
@@ -373,7 +375,11 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         if let idx = allApps.firstIndex(where: { $0.id == app.id }) {
             allApps[idx].relatedFiles.removeAll { removedSet.contains($0.path) }
         }
-        statusLabel.stringValue = "已清理「\(app.name)」缓存 \(Format.diskSize(report.freedBytes))"
+        statusLabel.stringValue = cleanupSummary(moved: removedSet.count, bytes: report.freedBytes, failed: report.failures.count)
+        showCleanupFailures(report.failures, in: window) { [weak self] in
+            guard let self, self.selectedApp?.id == app.id else { return }
+            self.cleanSelectedAppCaches()
+        }
         applyFilterAndSort()
         updateCards()
         updateInspector()
@@ -424,7 +430,8 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         if report.failures.isEmpty {
             statusLabel.stringValue = "已卸载「\(app.name)」，移至废纸篓约 \(Format.diskSize(report.freedBytes))"
         } else {
-            statusLabel.stringValue = "卸载部分完成（\(report.failures.count) 项因权限跳过，可能需要管理员权限）"
+            statusLabel.stringValue = removedSet.isEmpty ? "卸载失败" : "卸载部分完成"
+            showCleanupFailures(report.failures, in: window)
         }
 
         applyFilterAndSort()

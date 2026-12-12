@@ -9,8 +9,8 @@
   <key>CFBundleIdentifier</key><string>local.mibivu.recorder</string>
   <key>CFBundleName</key><string>Mibivu</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.1.1</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>MibivuGitHubRepository</key><string>dingxyang/mibivu</string>
   <key>MibivuUpdaterPublicKey</key><string>ILD98aZjswlmdPA/nyVmzJ8630brpnQLCxRg4gEbhpU=</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>

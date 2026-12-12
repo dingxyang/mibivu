@@ -9,6 +9,8 @@ public struct SpaceNode: Identifiable, Sendable, Equatable {
     public let fileCount: Int
     public let fileExtension: String
     public let children: [SpaceNode]
+    public let skippedCount: Int
+    public var isUnreadable: Bool { skippedCount > 0 && children.isEmpty && fileCount == 0 }
 
     public init(
         name: String,
@@ -17,7 +19,8 @@ public struct SpaceNode: Identifiable, Sendable, Equatable {
         isDirectory: Bool,
         fileCount: Int,
         fileExtension: String = "",
-        children: [SpaceNode] = []
+        children: [SpaceNode] = [],
+        skippedCount: Int = 0
     ) {
         self.id = path
         self.name = name
@@ -27,6 +30,7 @@ public struct SpaceNode: Identifiable, Sendable, Equatable {
         self.fileCount = fileCount
         self.fileExtension = fileExtension
         self.children = children
+        self.skippedCount = children.reduce(skippedCount) { $0 + $1.skippedCount }
     }
 
     public static func canonicalPath(_ path: String) -> String {
@@ -207,7 +211,7 @@ public struct SpaceScanner: Sendable {
             includingPropertiesForKeys: Self.scanKeys,
             options: []
         ) else {
-            return SpaceNode(name: displayName(for: url), path: canonicalPath, sizeBytes: 0, isDirectory: true, fileCount: 0)
+            return SpaceNode(name: displayName(for: url), path: canonicalPath, sizeBytes: 0, isDirectory: true, fileCount: 0, skippedCount: 1)
         }
 
         // Parallelize across first two directory levels so large subtrees (e.g. ~/Library) fan out across cores
@@ -267,7 +271,10 @@ public struct SpaceScanner: Sendable {
         progress: (@Sendable (SpaceScanProgress) -> Void)?
     ) async -> SpaceNode? {
         if Task.isCancelled { return nil }
-        guard let values = try? url.resourceValues(forKeys: Self.scanKeySet) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: Self.scanKeySet) else {
+            return SpaceNode(name: url.lastPathComponent, path: canonicalPath, sizeBytes: 0,
+                             isDirectory: url.hasDirectoryPath, fileCount: 0, skippedCount: 1)
+        }
         if values.isSymbolicLink == true { return nil }
 
         if values.isDirectory == true {
@@ -281,7 +288,7 @@ public struct SpaceScanner: Sendable {
                     isDirectory: values.isPackage != true,
                     fileCount: measurement.itemCount,
                     fileExtension: url.pathExtension.lowercased(),
-                    children: []
+                    skippedCount: measurement.skippedCount
                 )
             }
             if depth <= 1 {
@@ -311,7 +318,10 @@ public struct SpaceScanner: Sendable {
         progress: (@Sendable (SpaceScanProgress) -> Void)?
     ) -> SpaceNode? {
         if Task.isCancelled { return nil }
-        guard let values = try? url.resourceValues(forKeys: Self.scanKeySet) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: Self.scanKeySet) else {
+            return SpaceNode(name: url.lastPathComponent, path: canonicalPath, sizeBytes: 0,
+                             isDirectory: url.hasDirectoryPath, fileCount: 0, skippedCount: 1)
+        }
         if values.isSymbolicLink == true { return nil }
 
         if values.isDirectory == true {
@@ -326,7 +336,7 @@ public struct SpaceScanner: Sendable {
                     isDirectory: values.isPackage != true,
                     fileCount: measurement.itemCount,
                     fileExtension: url.pathExtension.lowercased(),
-                    children: []
+                    skippedCount: measurement.skippedCount
                 )
             }
             return scanDirectorySync(url: url, canonicalPath: canonicalPath, depth: depth, counter: counter, progress: progress)
@@ -366,7 +376,7 @@ public struct SpaceScanner: Sendable {
             includingPropertiesForKeys: Self.scanKeys,
             options: []
         ) else {
-            return SpaceNode(name: displayName(for: url), path: canonicalPath, sizeBytes: 0, isDirectory: true, fileCount: 0)
+            return SpaceNode(name: displayName(for: url), path: canonicalPath, sizeBytes: 0, isDirectory: true, fileCount: 0, skippedCount: 1)
         }
 
         var children: [SpaceNode] = []

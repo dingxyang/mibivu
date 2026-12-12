@@ -184,6 +184,8 @@ final class TreemapView: NSView {
             let message: String
             if isScanning {
                 message = "正在扫描目录空间占用，请稍候…"
+            } else if let node = currentNode, node.skippedCount > 0 {
+                message = "部分内容无法读取，请检查路径和访问权限后重新扫描"
             } else if currentNode == nil {
                 message = "选择一个目录开始空间透视分析"
             } else {

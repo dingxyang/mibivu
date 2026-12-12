@@ -137,11 +137,18 @@ public struct CleanupFailure: Sendable, Equatable {
 }
 
 public struct CleanupReport: Sendable, Equatable {
+    /// Size of processed entries, not a measured change in available capacity.
     public let freedBytes: UInt64
+    public let deletedBytes: UInt64
+    public let deletedCount: Int
+    public var movedCount: Int { removedCount - deletedCount }
+    public var movedBytes: UInt64 { freedBytes - deletedBytes }
     public let removedCount: Int
     public let failures: [CleanupFailure]
 
-    public init(freedBytes: UInt64, removedCount: Int, failures: [CleanupFailure]) {
+    public init(freedBytes: UInt64, removedCount: Int, failures: [CleanupFailure], deletedBytes: UInt64 = 0, deletedCount: Int = 0) {
+        self.deletedBytes = deletedBytes
+        self.deletedCount = deletedCount
         self.freedBytes = freedBytes
         self.removedCount = removedCount
         self.failures = failures
@@ -376,6 +383,8 @@ public struct DiskCleaner: Sendable {
     ) async -> CleanupReport {
         var freedBytes: UInt64 = 0
         var removedCount = 0
+        var deletedCount = 0
+        var deletedBytes: UInt64 = 0
         var failures: [CleanupFailure] = []
         let total = items.count
 
@@ -390,10 +399,15 @@ public struct DiskCleaner: Sendable {
                 )
                 freedBytes &+= item.sizeBytes
                 removedCount += 1
+                if item.permanentDelete {
+                    deletedCount += 1
+                    deletedBytes &+= item.sizeBytes
+                }
             } catch {
                 failures.append(CleanupFailure(item: item, reason: error.localizedDescription))
             }
         }
-        return CleanupReport(freedBytes: freedBytes, removedCount: removedCount, failures: failures)
+        return CleanupReport(freedBytes: freedBytes, removedCount: removedCount, failures: failures,
+                             deletedBytes: deletedBytes, deletedCount: deletedCount)
     }
 }

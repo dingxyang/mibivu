@@ -61,6 +61,13 @@ struct DiskCoreTests {
         #expect(report.removedCount == 1)
         #expect(report.failures.isEmpty)
         #expect(report.freedBytes > 0)
+        #expect(report.deletedCount == 1)
+        #expect(report.deletedBytes == report.freedBytes)
+        #expect(report.movedBytes == 0)
+        let retry = await cleaner.clean(items: trashItems, homeDirectory: fakeHome)
+        #expect(retry.failures.count == 1)
+        #expect(retry.deletedCount == 0 && retry.movedCount == 0)
+        #expect(retry.deletedBytes == 0 && retry.movedBytes == 0)
         #expect(!FileManager.default.fileExists(atPath: fakeHome.appendingPathComponent(".Trash/old-file.txt").path))
     }
 
@@ -106,6 +113,22 @@ struct DiskCoreTests {
         #expect(app.relatedFiles.count == 3)
         #expect(app.cacheSizeBytes > 0)
         #expect(app.totalSizeBytes == app.bundleSizeBytes + app.relatedSizeBytes)
+    }
+
+    @Test("Unreadable entries are distinct from empty folders and propagate to ancestors")
+    func incompleteSpaceScan() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let empty = await SpaceScanner().scan(rootURL: root)
+        #expect(!empty.isUnreadable && empty.skippedCount == 0)
+        let missing = root.appendingPathComponent("missing")
+        let failed = await SpaceScanner().scan(rootURL: missing)
+        #expect(failed.isUnreadable && failed.skippedCount == 1)
+        #expect(FileSizeScanner.measure(url: missing).skippedCount == 1)
+        let partial = SpaceNode(name: "root", path: empty.path, sizeBytes: 0,
+                                isDirectory: true, fileCount: 0, children: [failed])
+        #expect(!partial.isUnreadable && partial.skippedCount == 1)
+        #expect(partial.removing(path: failed.path)?.skippedCount == 0)
     }
 
     @Test("SpaceScanner builds hierarchy and removing(path:) updates ancestor totals")

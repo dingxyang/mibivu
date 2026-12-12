@@ -3,6 +3,8 @@ import AppKit
 
 @MainActor
 final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    var initialFocus: NSView { agentPopup }
+
     var onDiskChanged: (() -> Void)?
 
     private enum SubTab: Int, CaseIterable {
@@ -115,7 +117,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
-        let title = label("AI Agent 智能检查", size: 26, weight: .semibold)
+        let title = label("AI Agent 智能检查", size: MibivuTheme.pageTitleSize, weight: .semibold)
         let subtitle = label("全方位巡检本机 AI Agent（支持 Claude、Codex、AGY、Gemini）的配置健康、缓存占用、运行进程与安全隐私。", size: 12, color: .secondaryLabelColor)
         subtitle.lineBreakMode = .byTruncatingTail
         let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
@@ -385,7 +387,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         let alert = NSAlert()
         alert.alertStyle = hasCaution ? .critical : .informational
         alert.messageText = "确认清理选中的 \(selected.count) 项 \(agentName) 数据？"
-        var info = "预计释放约 \(Format.diskSize(totalSize))。所有项目都将安全移至废纸篓，必要时可从废纸篓恢复。"
+        var info = "所选项目共 \(Format.diskSize(totalSize))。所有项目都将安全移至废纸篓，必要时可从废纸篓恢复。"
         if hasCaution {
             info += "\n\n注意：已勾选包含会话历史或文件快照的项目，请确认不再需要这些记录。"
         }
@@ -401,16 +403,11 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         activeTask = Task { [weak self] in
             let result = await AgentInspectorActions.cleanStorage(items: selected)
             guard let self, !Task.isCancelled else { return }
-            self.setBusy(false, message: "清理完成：已释放 \(Format.diskSize(result.freedBytes))（共 \(result.removedCount) 项）")
+            let summary = cleanupSummary(moved: result.removedCount, bytes: result.freedBytes, failed: result.failures.count)
+            self.setBusy(false, message: summary)
             self.onDiskChanged?()
-            if !result.failures.isEmpty {
-                let errAlert = NSAlert()
-                errAlert.alertStyle = .warning
-                errAlert.messageText = "部分项目未能清理（\(result.failures.count) 项）"
-                errAlert.informativeText = result.failures.prefix(4).map { "\($0.item.name)：\($0.reason)" }.joined(separator: "\n")
-                errAlert.runModal()
-            }
-            self.startInspection()
+            showCleanupFailures(result.failures.map { ($0.item.path, $0.reason) }, in: self.window)
+            self.startInspection(completionMessage: summary)
         }
     }
 
@@ -476,7 +473,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     // MARK: - Inspection Execution
 
-    private func startInspection() {
+    private func startInspection(completionMessage: String? = nil) {
         guard let provider = registry.provider(for: selectedAgent) else { return }
         activeTask?.cancel()
         hasInspectedOnce = true
@@ -496,7 +493,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             )
             guard let self, !Task.isCancelled else { return }
             self.applyReport(result)
-            self.setBusy(false, message: "检查完成 · 共检测 \(result.findings.count) 项（\(result.healthGrade)）")
+            self.setBusy(false, message: completionMessage ?? "检查完成 · 共检测 \(result.findings.count) 项（\(result.healthGrade)）")
         }
     }
 

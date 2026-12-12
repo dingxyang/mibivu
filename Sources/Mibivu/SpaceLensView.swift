@@ -2,7 +2,26 @@ import AppKit
 import DiskCore
 
 @MainActor
+private final class DirectoryTable: NSTableView {
+    var openRow: ((Int) -> Void)?
+    var goUp: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 126 && flags == .command {
+            goUp?()
+        } else if flags.isEmpty && [36, 76].contains(event.keyCode) && selectedRow >= 0 {
+            openRow?(selectedRow)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+}
+
+@MainActor
 final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    var initialFocus: NSView { childTable }
+
     var onDiskChanged: (() -> Void)?
 
     private let scanner = SpaceScanner(maxDepth: 10)
@@ -14,7 +33,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private var activeTask: Task<Void, Never>?
 
     private let treemap = TreemapView()
-    private let childTable = NSTableView()
+    private let childTable = DirectoryTable()
     private let breadcrumbStack = NSStackView()
     private let backButton = NSButton()
     private let scanButton = NSButton()
@@ -80,7 +99,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
-        let title = label("空间透视", size: 26, weight: .semibold)
+        let title = label("空间透视", size: MibivuTheme.pageTitleSize, weight: .semibold)
         let subtitle = label("以矩形树图直观呈现目录空间分布，点击色块逐层下钻，快速定位大文件。", size: 12, color: .secondaryLabelColor)
         subtitle.lineBreakMode = .byTruncatingTail
         let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
@@ -182,9 +201,11 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         )
         childTable.doubleAction = #selector(tableDoubleClicked)
         childTable.target = self
+        childTable.openRow = { [weak self] in self?.openRow($0) }
+        childTable.goUp = { [weak self] in self?.goUp() }
 
         let tableHeader = horizontal([
-            label("目录明细（按占用降序 · 双击文件夹可下钻）", size: 13, weight: .semibold),
+            label("目录明细（按占用降序 · 双击或回车进入，⌘↑ 返回）", size: 13, weight: .semibold),
             spacer()
         ], spacing: 8)
         tableHeader.setHuggingPriority(.required, for: .vertical)
@@ -283,7 +304,13 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             self.progressBar.stopAnimation(nil)
             self.progressBar.isHidden = true
             self.scanButton.title = "重新扫描"
-            self.statusLabel.stringValue = "扫描完成 · 共 \(tree.fileCount) 个文件 · \(Format.diskSize(tree.sizeBytes))"
+            if tree.isUnreadable {
+                self.statusLabel.stringValue = "无法读取目录，请检查路径和访问权限后重新扫描"
+            } else if tree.skippedCount > 0 {
+                self.statusLabel.stringValue = "跳过 \(tree.skippedCount) 项，请检查访问权限后重新扫描"
+            } else {
+                self.statusLabel.stringValue = "扫描完成 · 共 \(tree.fileCount) 个文件 · \(Format.diskSize(tree.sizeBytes))"
+            }
             self.refreshVolumeBanner()
             self.publishCurrentNode()
         }
@@ -293,14 +320,25 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         guard node.isDirectory, !node.children.isEmpty else { return }
         currentPath = node.path
         publishCurrentNode()
+        selectChild(0)
+    }
+
+    private func selectChild(_ row: Int) {
+        guard row < childTable.numberOfRows else { return }
+        childTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        childTable.scrollRowToVisible(row)
     }
 
     @objc private func goUp() {
         guard let rootNode, let currentPath else { return }
         let trail = rootNode.breadcrumbTrail(to: currentPath)
         guard trail.count >= 2 else { return }
-        self.currentPath = trail[trail.count - 2].path
+        let parent = trail[trail.count - 2]
+        self.currentPath = parent.path
         publishCurrentNode()
+        if let row = parent.children.firstIndex(where: { $0.path == currentPath }) {
+            selectChild(row)
+        }
     }
 
     @objc private func breadcrumbClicked(_ sender: NSButton) {
@@ -316,7 +354,10 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         rebuildBreadcrumbs()
 
         if let node {
-            currentSummary.stringValue = "\(Format.diskSize(node.sizeBytes))  ·  \(node.children.count) 个直接子项"
+            let size = node.isUnreadable ? "无法读取" : Format.diskSize(node.sizeBytes)
+            currentSummary.stringValue = node.skippedCount > 0
+                ? "\(size) · 跳过 \(node.skippedCount) 项"
+                : "\(size) · \(node.children.count) 个直接子项"
         } else {
             currentSummary.stringValue = ""
         }
@@ -399,7 +440,10 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     @objc private func tableDoubleClicked() {
-        let row = childTable.clickedRow
+        openRow(childTable.clickedRow)
+    }
+
+    private func openRow(_ row: Int) {
         guard let children = currentNode?.children, children.indices.contains(row) else { return }
         let node = children[row]
         if node.isDirectory && !node.children.isEmpty {
@@ -451,9 +495,13 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             cell.toolTip = node.path
             return cell
         case "count":
+            if node.skippedCount > 0 {
+                return label(node.isUnreadable ? "无法读取" : "跳过 \(node.skippedCount) 项", size: 11, color: .systemOrange)
+            }
             let text = node.isDirectory ? "\(node.fileCount) 项" : "文件"
             return label(text, size: 11, color: .secondaryLabelColor, monospaced: true)
         case "share":
+            if node.isUnreadable { return label("—", size: 11) }
             let total = max(1, current.sizeBytes)
             let ratio = Double(node.sizeBytes) / Double(total)
             let bar = CapacityBarView()
@@ -464,7 +512,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             let pct = label(Format.percent(ratio), size: 11, color: .secondaryLabelColor, monospaced: true)
             return horizontal([bar, pct], spacing: 6)
         case "size":
-            let field = label(Format.diskSize(node.sizeBytes), size: 11, weight: .medium, monospaced: true)
+            let field = label(node.isUnreadable ? "—" : Format.diskSize(node.sizeBytes), size: 11, weight: .medium, monospaced: true)
             field.alignment = .right
             return field
         default:

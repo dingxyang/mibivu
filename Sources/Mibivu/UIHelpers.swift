@@ -2,6 +2,13 @@ import AppKit
 
 @MainActor
 enum MibivuTheme {
+    static let pageTitleSize: CGFloat = 26
+    static let panelRadius: CGFloat = 10
+    static let panelInset: CGFloat = 12
+    static let navigationSize: CGFloat = 13
+    static let navigationRadius: CGFloat = 7
+    static let navigationSelection = NSColor.systemTeal.withAlphaComponent(0.20)
+    static let navigationHover = NSColor.labelColor.withAlphaComponent(0.06)
     static let accent = NSColor(srgbRed: 0.06, green: 0.40, blue: 0.35, alpha: 1)
     static let accentBright = NSColor(srgbRed: 0.20, green: 0.78, blue: 0.65, alpha: 1)
     static let canvasBackground = NSColor(srgbRed: 0.076, green: 0.106, blue: 0.137, alpha: 1)
@@ -27,7 +34,7 @@ final class MetricCard: NSBox {
         valueLabel.lineBreakMode = .byTruncatingTail
         detailLabel.lineBreakMode = .byTruncatingTail
         let content = stack([titleLabel, valueLabel, detailLabel], spacing: 3)
-        (contentView ?? self).pin(content, inset: 12)
+        (contentView ?? self).pin(content, inset: MibivuTheme.panelInset)
     }
 
     @available(*, unavailable)
@@ -68,12 +75,12 @@ func applyPanelStyle(_ box: NSBox) {
     box.borderWidth = 1
     box.borderColor = .separatorColor
     box.fillColor = .controlBackgroundColor
-    box.cornerRadius = 10
+    box.cornerRadius = MibivuTheme.panelRadius
     box.contentViewMargins = .zero
 }
 
 @MainActor
-func panelBox(_ child: NSView, inset: CGFloat = 12) -> NSBox {
+func panelBox(_ child: NSView, inset: CGFloat = MibivuTheme.panelInset) -> NSBox {
     let box = NSBox()
     applyPanelStyle(box)
     (box.contentView ?? box).pin(child, inset: inset)
@@ -196,6 +203,9 @@ final class SidebarNavButton: NSView {
     private var isHovered = false { didSet { needsDisplay = true } }
     var isSelected = false {
         didSet {
+            guard oldValue != isSelected else { return }
+            setAccessibilityValue(isSelected ? 1 : 0)
+            NSAccessibility.post(element: self, notification: .valueChanged)
             updateAppearance()
             needsDisplay = true
         }
@@ -203,11 +213,17 @@ final class SidebarNavButton: NSView {
 
     init(title: String, symbol: String, onClick: @escaping () -> Void) {
         self.onClick = onClick
-        self.titleLabel = label(title, size: 13, weight: .medium)
+        self.titleLabel = label(title, size: MibivuTheme.navigationSize, weight: .medium)
         super.init(frame: .zero)
 
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        iconView.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(title)
+        setAccessibilityValue(0)
+        setAccessibilityChildren([])
+        focusRingType = .exterior
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        iconView.symbolConfiguration = .init(pointSize: MibivuTheme.navigationSize, weight: .medium)
         iconView.widthAnchor.constraint(equalToConstant: 18).isActive = true
         iconView.heightAnchor.constraint(equalToConstant: 18).isActive = true
 
@@ -224,11 +240,33 @@ final class SidebarNavButton: NSView {
         if isSelected {
             iconView.contentTintColor = MibivuTheme.accentBright
             titleLabel.textColor = .labelColor
-            titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+            titleLabel.font = .systemFont(ofSize: MibivuTheme.navigationSize, weight: .semibold)
         } else {
             iconView.contentTintColor = .secondaryLabelColor
             titleLabel.textColor = .secondaryLabelColor
-            titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
+            titleLabel.font = .systemFont(ofSize: MibivuTheme.navigationSize, weight: .medium)
+        }
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    private var outline: NSBezierPath {
+        NSBezierPath(roundedRect: bounds, xRadius: MibivuTheme.navigationRadius, yRadius: MibivuTheme.navigationRadius)
+    }
+
+    override func drawFocusRingMask() { outline.fill() }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick()
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if [36, 49, 76].contains(event.keyCode) {
+            onClick()
+        } else {
+            super.keyDown(with: event)
         }
     }
 
@@ -251,11 +289,11 @@ final class SidebarNavButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         if isSelected {
-            NSColor.systemTeal.withAlphaComponent(0.20).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+            MibivuTheme.navigationSelection.setFill()
+            outline.fill()
         } else if isHovered {
-            NSColor.labelColor.withAlphaComponent(0.06).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+            MibivuTheme.navigationHover.setFill()
+            outline.fill()
         }
     }
 }
@@ -264,4 +302,37 @@ final class SidebarNavButton: NSView {
 func revealInFinder(_ path: String) {
     let url = URL(fileURLWithPath: path)
     NSWorkspace.shared.activateFileViewerSelecting([url])
+}
+
+@MainActor
+func cleanupSummary(moved: Int, bytes: UInt64, failed: Int, deleted: Int = 0, deletedBytes: UInt64 = 0) -> String {
+    var parts: [String] = []
+    if failed > 0 {
+        parts.append(moved + deleted == 0 ? "清理失败（\(failed) 项）" : "\(failed) 项失败")
+    }
+    if moved > 0 { parts.append("已移至废纸篓 \(moved) 项（\(Format.diskSize(bytes))）") }
+    if deleted > 0 { parts.append("已永久删除 \(deleted) 项（\(Format.diskSize(deletedBytes))）") }
+    return parts.isEmpty ? "没有可清理的项目" : parts.joined(separator: " · ")
+}
+
+@MainActor
+func showCleanupFailures(_ failures: [(path: String, reason: String)], in window: NSWindow?, retry: (() -> Void)? = nil) {
+    guard !failures.isEmpty, let window else { return }
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "\(failures.count) 项未能处理"
+    alert.informativeText = "请检查文件是否存在、访问权限和占用情况后重试。"
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 140))
+    scroll.hasVerticalScroller = true
+    let details = NSTextView(frame: scroll.bounds)
+    details.isEditable = false
+    details.isVerticallyResizable = true
+    details.string = failures.map { "\($0.path)\n\($0.reason)" }.joined(separator: "\n\n")
+    scroll.documentView = details
+    alert.accessoryView = scroll
+    alert.addButton(withTitle: "关闭")
+    if retry != nil { alert.addButton(withTitle: "重试…") }
+    alert.beginSheetModal(for: window) { response in
+        if response == .alertSecondButtonReturn { retry?() }
+    }
 }

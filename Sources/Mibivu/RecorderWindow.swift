@@ -74,7 +74,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private let compareTable = NSTableView()
     private let processes = NSTableView()
     private let stages = NSTableView()
-    private let title = label("选择一个应用", size: 26, weight: .semibold)
+    private let title = label("选择一个应用", size: MibivuTheme.pageTitleSize, weight: .semibold)
     private let subtitle = label("可附加到当前进程，也可勾选多个应用同屏对比。", size: 12, color: .secondaryLabelColor)
     private let targetIcon = NSImageView()
     private let captureButton = NSButton(title: "开始录制", target: nil, action: nil)
@@ -91,10 +91,10 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private let appCount = label("", size: 11, color: .secondaryLabelColor)
     private let processSectionTitle = label("已确认的进程", size: 14, weight: .semibold)
     private let eventSectionTitle = label("录制事件", size: 14, weight: .semibold)
-    private let memoryStat = StatView("应用 Footprint", detail: "已确认进程")
-    private let peakStat = StatView("录制峰值", detail: "采样中的最大值")
-    private let webStat = StatView("WebKit Footprint", detail: "已确认归属")
-    private let cpuStat = StatView("应用 CPU", detail: "单核为 100%")
+    private let memoryStat = MetricCard("应用 Footprint", detail: "已确认进程")
+    private let peakStat = MetricCard("录制峰值", detail: "采样中的最大值")
+    private let webStat = MetricCard("WebKit Footprint", detail: "已确认归属")
+    private let cpuStat = MetricCard("应用 CPU", detail: "单核为 100%")
     private var statsRow: NSStackView!
     private var compareBox: NSBox!
     private let legendItems = NSStackView()
@@ -320,11 +320,11 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         let diskHeader = horizontal([sidebarDiskTitle, spacer(), refreshDisk], spacing: 6)
         let diskCardInner = stack([diskHeader, sidebarDiskBar, sidebarDiskDetail, sidebarDiskAvailable], spacing: 7)
         stretchHorizontally(diskCardInner)
-        let diskCard = boxed(diskCardInner, inset: 11)
+        let diskCard = panelBox(diskCardInner, inset: 11)
 
         sidebarModuleTip.maximumNumberOfLines = 4
         sidebarModuleTip.lineBreakMode = .byWordWrapping
-        let tipCard = boxed(sidebarModuleTip, inset: 11)
+        let tipCard = panelBox(sidebarModuleTip, inset: 11)
 
         let diskSpacer = NSView()
         diskSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -354,7 +354,16 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         return container
     }
 
+    private let moduleFocus = NSMapTable<NSNumber, NSView>.strongToWeakObjects()
+
     private func switchModule(_ module: Module) {
+        if let responder = window?.firstResponder as? NSView {
+            let editor = responder as? NSTextView
+            let view = editor?.isFieldEditor == true ? editor?.delegate as? NSView : responder
+            if let view, !(view is SidebarNavButton) {
+                moduleFocus.setObject(view, forKey: NSNumber(value: activeModule.rawValue))
+            }
+        }
         activeModule = module
         for (item, button) in navButtons {
             button.isSelected = (item == module)
@@ -388,6 +397,24 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         case .developerTools:
             developerToolsView.activateIfNeeded()
         }
+
+        guard let window else { return }
+        if let saved = moduleFocus.object(forKey: NSNumber(value: module.rawValue)),
+           saved.window === window, !saved.isHiddenOrHasHiddenAncestor,
+           (saved as? NSControl)?.isEnabled != false, window.makeFirstResponder(saved) {
+            return
+        }
+        let target: NSView = switch module {
+        case .recorder: search.isEnabled ? search : captureButton
+        case .diskCleaner: diskCleanerView.initialFocus
+        case .appManager: appManagerView.initialFocus
+        case .spaceLens: spaceLensView.initialFocus
+        case .agentInspector: agentInspectorView.initialFocus
+        case .developerTools: developerToolsView.initialFocus
+        }
+        if !window.makeFirstResponder(target) {
+            window.makeFirstResponder(navButtons[module])
+        }
     }
 
     @objc private func handleRefreshDisk() {
@@ -408,7 +435,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         pane.drawsBackground = false
         pane.hasVerticalScroller = true
         pane.autohidesScrollers = true
-        let document = FlippedView()
+        let document = ScrollDocumentView()
         pane.documentView = document
         document.translatesAutoresizingMaskIntoConstraints = false
         document.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
@@ -449,7 +476,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         ], spacing: 8)
         let compareContent = stack([compareHeader, scroll(table: compareTable, height: 132)], spacing: 7)
         stretchHorizontally(compareContent)
-        compareBox = boxed(compareContent, inset: 10)
+        compareBox = panelBox(compareContent, inset: 10)
         compareBox.isHidden = true
 
         let mode = NSSegmentedControl(labels: ["Footprint", "RSS", "CPU"], trackingMode: .selectOne, target: self, action: #selector(switchMetric(_:)))
@@ -474,8 +501,8 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         let markers = stack([eventSectionTitle, scroll(table: stages, height: 127)], spacing: 7)
         stretchHorizontally(detail)
         stretchHorizontally(markers)
-        let detailPanel = boxed(detail, inset: 10)
-        let markerPanel = boxed(markers, inset: 10)
+        let detailPanel = panelBox(detail, inset: 10)
+        let markerPanel = panelBox(markers, inset: 10)
         markerPanel.widthAnchor.constraint(equalToConstant: 231).isActive = true
         let tables = horizontal([detailPanel, markerPanel], spacing: 11)
         detailPanel.widthAnchor.constraint(equalTo: tables.widthAnchor, constant: -242).isActive = true
@@ -639,10 +666,10 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             }
             updatingSelection = false
         } else {
-            memoryStat.value.stringValue = Format.memory(frame?.footprintBytes)
-            peakStat.value.stringValue = Format.memory(recording?.peakFootprint)
-            webStat.value.stringValue = Format.memory(frame?.webFootprintBytes)
-            cpuStat.value.stringValue = Format.cpu(frame?.cpuPercent)
+            memoryStat.valueLabel.stringValue = Format.memory(frame?.footprintBytes)
+            peakStat.valueLabel.stringValue = Format.memory(recording?.peakFootprint)
+            webStat.valueLabel.stringValue = Format.memory(frame?.webFootprintBytes)
+            cpuStat.valueLabel.stringValue = Format.cpu(frame?.cpuPercent)
         }
 
         updateLegends()
@@ -963,24 +990,6 @@ private final class AppSelectionRow: NSTableRowView {
     }
 }
 
-private final class FlippedView: NSView { override var isFlipped: Bool { true } }
-
-@MainActor
-private final class StatView: NSBox {
-    let value = label("—", size: 27, weight: .semibold, monospaced: true)
-
-    init(_ title: String, detail: String) {
-        super.init(frame: .zero)
-        stylePanel(self)
-        let content = stack([label(title, size: 11, weight: .semibold, color: .secondaryLabelColor),
-                             value, label(detail, size: 10, color: .tertiaryLabelColor)], spacing: 3)
-        (contentView ?? self).pin(content, inset: 12)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-}
-
 @MainActor
 func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
                    color: NSColor = .labelColor, monospaced: Bool = false) -> NSTextField {
@@ -1030,24 +1039,6 @@ private func legend(_ text: String, symbol: String, color: NSColor) -> NSView {
     icon.contentTintColor = color.blended(withFraction: 0.2, of: .labelColor) ?? color
     icon.widthAnchor.constraint(equalToConstant: symbol == "circle.fill" ? 8 : 12).isActive = true
     return horizontal([icon, label(text, size: 11, color: .secondaryLabelColor)], spacing: 4)
-}
-
-@MainActor
-private func boxed(_ child: NSView, inset: CGFloat) -> NSBox {
-    let box = NSBox()
-    stylePanel(box)
-    (box.contentView ?? box).pin(child, inset: inset)
-    return box
-}
-
-@MainActor
-private func stylePanel(_ box: NSBox) {
-    box.boxType = .custom
-    box.borderWidth = 1
-    box.borderColor = .separatorColor
-    box.fillColor = .controlBackgroundColor
-    box.cornerRadius = 10
-    box.contentViewMargins = .zero
 }
 
 extension NSView {
