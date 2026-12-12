@@ -25,13 +25,13 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private let agentPopup = NSPopUpButton()
     private let inspectButton = NSButton()
     private let progressBar = NSProgressIndicator()
-    private let statusLabel = label("点击「全面检查」扫描本机 Claude 配置、缓存、运行进程与安全风险", size: 12, color: .secondaryLabelColor)
+    private let statusLabel = label("点击「全面检查」扫描本机 AI Agent 配置、缓存、运行进程与安全风险", size: 12, color: .secondaryLabelColor)
     private let envLabel = label("", size: 11, color: .tertiaryLabelColor)
 
     private let scoreCard = MetricCard("健康评分", detail: "等待检查")
     private let findingsCard = MetricCard("检查发现", detail: "配置 / 安全 / 磁盘 / 进程")
     private let storageCard = MetricCard("磁盘占用", detail: "日志、缓存与会话历史")
-    private let processCard = MetricCard("运行进程", detail: "Claude CLI / Desktop / 子进程")
+    private let processCard = MetricCard("运行进程", detail: "CLI / Desktop / 子进程")
 
     private let subTabControl = NSSegmentedControl(
         labels: ["智能诊断", "磁盘与缓存清理", "运行进程监控", "组件清单"],
@@ -54,6 +54,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
     // Tab 1: Storage cleanup
     private var storagePanel: NSView!
     private let storageTable = NSTableView()
+    private let storageTitleLabel = label("Claude 磁盘占用与缓存", size: 14, weight: .semibold)
     private let selectSafeButton = NSButton()
     private let clearChecksButton = NSButton()
     private let cleanStorageButton = NSButton()
@@ -62,12 +63,14 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
     // Tab 2: Runtime processes
     private var processPanel: NSView!
     private let processTable = NSTableView()
+    private let processTitleLabel = label("运行中的 Claude 进程与子进程", size: 14, weight: .semibold)
     private let refreshProcessesButton = NSButton()
     private let processSummaryLabel = label("未检测", size: 11, color: .secondaryLabelColor)
 
     // Tab 3: Components inventory
     private var componentPanel: NSView!
     private let componentTable = NSTableView()
+    private let componentTitleLabel = label("Claude 扩展与配置组件", size: 14, weight: .semibold)
     private let componentSummaryLabel = label("未扫描", size: 11, color: .secondaryLabelColor)
 
     override init(frame frameRect: NSRect) {
@@ -82,6 +85,11 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         if !hasInspectedOnce && !isBusy {
             startInspection()
         }
+    }
+
+    func refreshInspection() {
+        guard !isBusy else { return }
+        startInspection()
     }
 
     func cancelTasks() {
@@ -108,7 +116,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
         let title = label("AI Agent 智能检查", size: 26, weight: .semibold)
-        let subtitle = label("全方位巡检本机 AI Agent（当前已支持 Claude Code / Claude Desktop）的配置健康、缓存占用、运行进程与安全隐私。", size: 12, color: .secondaryLabelColor)
+        let subtitle = label("全方位巡检本机 AI Agent（支持 Claude、Codex、AGY、Gemini）的配置健康、缓存占用、运行进程与安全隐私。", size: 12, color: .secondaryLabelColor)
         subtitle.lineBreakMode = .byTruncatingTail
         let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
 
@@ -218,7 +226,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         }
 
         let topBar = horizontal([
-            stack([label("Claude 磁盘占用与缓存", size: 14, weight: .semibold), storageSummaryLabel], spacing: 2),
+            stack([storageTitleLabel, storageSummaryLabel], spacing: 2),
             spacer(),
             selectSafeButton,
             clearChecksButton,
@@ -248,7 +256,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private func buildProcessPanel() -> NSView {
         configureInline(refreshProcessesButton, title: "刷新进程", action: #selector(handleRefreshProcesses))
         let topBar = horizontal([
-            stack([label("运行中的 Claude 进程与子进程", size: 14, weight: .semibold), processSummaryLabel], spacing: 2),
+            stack([processTitleLabel, processSummaryLabel], spacing: 2),
             spacer(),
             refreshProcessesButton
         ], spacing: 8)
@@ -276,7 +284,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     private func buildComponentPanel() -> NSView {
         let topBar = horizontal([
-            stack([label("Claude 扩展与配置组件", size: 14, weight: .semibold), componentSummaryLabel], spacing: 2),
+            stack([componentTitleLabel, componentSummaryLabel], spacing: 2),
             spacer()
         ], spacing: 8)
 
@@ -373,9 +381,10 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         let totalSize = selected.reduce(0 as UInt64) { $0 &+ $1.sizeBytes }
         let hasCaution = selected.contains { $0.safety == .caution }
 
+        let agentName = selectedAgent.displayName
         let alert = NSAlert()
         alert.alertStyle = hasCaution ? .critical : .informational
-        alert.messageText = "确认清理选中的 \(selected.count) 项 Claude 数据？"
+        alert.messageText = "确认清理选中的 \(selected.count) 项 \(agentName) 数据？"
         var info = "预计释放约 \(Format.diskSize(totalSize))。所有项目都将安全移至废纸篓，必要时可从废纸篓恢复。"
         if hasCaution {
             info += "\n\n注意：已勾选包含会话历史或文件快照的项目，请确认不再需要这些记录。"
@@ -388,12 +397,10 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        setBusy(true, message: "正在清理选中的 Claude 缓存与日志…")
-        activeTask = Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                await ClaudeInspector.cleanStorage(items: selected)
-            }.value
-            if Task.isCancelled { return }
+        setBusy(true, message: "正在清理选中的 \(agentName) 缓存与日志…")
+        activeTask = Task { [weak self] in
+            let result = await AgentInspectorActions.cleanStorage(items: selected)
+            guard let self, !Task.isCancelled else { return }
             self.setBusy(false, message: "清理完成：已释放 \(Format.diskSize(result.freedBytes))（共 \(result.removedCount) 项）")
             self.onDiskChanged?()
             if !result.failures.isEmpty {
@@ -450,12 +457,12 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        let ok = ClaudeInspector.terminateProcess(pid: proc.pid)
+        let ok = AgentInspectorActions.terminateProcess(proc)
         if !ok {
             let err = NSAlert()
             err.alertStyle = .warning
             err.messageText = "未能结束进程 PID \(proc.pid)"
-            err.informativeText = "进程可能已退出，或当前权限不足。"
+            err.informativeText = "进程可能已退出、PID 身份已变化，或当前权限不足。"
             err.runModal()
         }
         startInspection()
@@ -474,22 +481,29 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         activeTask?.cancel()
         hasInspectedOnce = true
         setBusy(true, message: "正在执行 \(selectedAgent.displayName) 智能检查…")
+        updateAgentTitles(for: selectedAgent)
 
-        activeTask = Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                await provider.inspect(
-                    homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
-                    progress: { _, message in
-                        Task { @MainActor [weak self] in
-                            self?.statusLabel.stringValue = message
-                        }
-                    }
-                )
-            }.value
-            if Task.isCancelled { return }
+        let onProgress: @Sendable (AgentCheckDimension, String) -> Void = { [weak self] _, message in
+            Task { @MainActor in
+                guard let self, self.isBusy else { return }
+                self.statusLabel.stringValue = message
+            }
+        }
+        activeTask = Task { [weak self] in
+            let result = await provider.inspect(
+                homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
+                progress: onProgress
+            )
+            guard let self, !Task.isCancelled else { return }
             self.applyReport(result)
             self.setBusy(false, message: "检查完成 · 共检测 \(result.findings.count) 项（\(result.healthGrade)）")
         }
+    }
+
+    private func updateAgentTitles(for agent: AgentKind) {
+        storageTitleLabel.stringValue = "\(agent.displayName) 磁盘占用与缓存"
+        processTitleLabel.stringValue = "运行中的 \(agent.displayName) 进程与子进程"
+        componentTitleLabel.stringValue = "\(agent.displayName) 扩展与配置组件"
     }
 
     private func setBusy(_ busy: Bool, message: String) {
@@ -510,11 +524,14 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         self.report = newReport
         self.storageItems = newReport.storageItems
 
+        updateAgentTitles(for: newReport.agent)
+
         // Update environment label
         var envParts: [String] = []
         envParts.append(newReport.environment.cliInstalled ? "CLI: 已安装" : "CLI: 未检测到")
         envParts.append(newReport.environment.desktopInstalled ? "Desktop: 已安装" : "Desktop: 未检测到")
-        envParts.append(newReport.environment.configDirectoryExists ? "~/.claude: 存在" : "~/.claude: 无")
+        let configDirName = newReport.agent.configDirectoryDisplayName
+        envParts.append(newReport.environment.configDirectoryExists ? "\(configDirName): 存在" : "\(configDirName): 无")
         envLabel.stringValue = envParts.joined(separator: "  ·  ")
 
         // Update MetricCards
@@ -545,7 +562,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         updateStorageSummary()
 
         processSummaryLabel.stringValue = newReport.processes.isEmpty
-            ? "未检测到运行中的 Claude 进程"
+            ? "未检测到运行中的 \(newReport.agent.displayName) 进程"
             : "共 \(newReport.processes.count) 个进程 · 合计内存 \(Format.memory(newReport.totalProcessFootprintBytes))"
         processTable.reloadData()
 

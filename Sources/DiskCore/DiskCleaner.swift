@@ -211,14 +211,28 @@ public struct DiskCleaner: Sendable {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         progress: (@Sendable (CleanupCategory, String) -> Void)? = nil
     ) async -> [CleanupCategoryResult] {
-        var results: [CleanupCategoryResult] = []
-        for category in CleanupCategory.allCases {
-            if Task.isCancelled { break }
-            progress?(category, "正在扫描 \(category.title)…")
-            let items = scanCategory(category, homeDirectory: homeDirectory)
-            results.append(CleanupCategoryResult(category: category, items: items))
+        let allCategories = CleanupCategory.allCases
+        let byCategory: [CleanupCategory: [CleanupItem]] = await withTaskGroup(of: (CleanupCategory, [CleanupItem])?.self) { group in
+            for category in allCategories {
+                group.addTask {
+                    if Task.isCancelled { return nil }
+                    progress?(category, "正在扫描 \(category.title)…")
+                    let items = self.scanCategory(category, homeDirectory: homeDirectory)
+                    return (category, items)
+                }
+            }
+            var collected: [CleanupCategory: [CleanupItem]] = [:]
+            for await entry in group {
+                if let (category, items) = entry {
+                    collected[category] = items
+                }
+            }
+            return collected
         }
-        return results
+
+        return allCategories.map { category in
+            CleanupCategoryResult(category: category, items: byCategory[category] ?? [])
+        }
     }
 
     private func scanCategory(_ category: CleanupCategory, homeDirectory: URL) -> [CleanupItem] {

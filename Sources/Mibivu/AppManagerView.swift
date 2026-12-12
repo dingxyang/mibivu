@@ -58,6 +58,15 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         }
     }
 
+    func triggerRescan() {
+        guard !isBusy else { return }
+        startScan()
+    }
+
+    func focusSearch() {
+        window?.makeFirstResponder(searchField)
+    }
+
     func cancelTasks() {
         activeTask?.cancel()
         activeTask = nil
@@ -226,21 +235,21 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         progressBar.startAnimation(nil)
         statusLabel.stringValue = "正在扫描已安装应用…"
 
-        let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let runningIDs = Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.compactMap(\.bundleIdentifier))
         let manager = self.manager
-
-        activeTask = Task {
-            let scanned = await Task.detached(priority: .userInitiated) {
-                await manager.scanInstalledApps(runningBundleIDs: runningIDs) { current, total, name in
-                    if current == 1 || current == total || current % 5 == 0 {
-                        Task { @MainActor [weak self] in
-                            self?.statusLabel.stringValue = "正在分析 (\(current)/\(total))：\(name)"
-                        }
-                    }
+        let onProgress: @Sendable (Int, Int, String) -> Void = { [weak self] current, total, name in
+            if current == 1 || current == total || current % 5 == 0 {
+                Task { @MainActor in
+                    guard let self, self.isBusy else { return }
+                    self.statusLabel.stringValue = "正在分析 (\(current)/\(total))：\(name)"
                 }
-            }.value
+            }
+        }
 
-            guard !Task.isCancelled else { return }
+        activeTask = Task { [weak self] in
+            let scanned = await manager.scanInstalledApps(runningBundleIDs: runningIDs, progress: onProgress)
+
+            guard let self, !Task.isCancelled else { return }
             self.allApps = scanned
             self.isBusy = false
             self.scanButton.isEnabled = true
@@ -339,9 +348,15 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     @objc private func cleanSelectedAppCaches() {
         guard let app = selectedApp, let window else { return }
+        let liveRunning = isAppCurrentlyRunning(app)
         let alert = NSAlert()
+        alert.alertStyle = liveRunning ? .warning : .informational
         alert.messageText = "清理「\(app.name)」的缓存与日志？"
-        alert.informativeText = "将把该应用的缓存、日志与窗口状态（约 \(Format.diskSize(app.cacheSizeBytes))）移至废纸篓，不会删除应用本体与个人配置。"
+        var info = "将把该应用的缓存、日志与窗口状态（约 \(Format.diskSize(app.cacheSizeBytes))）移至废纸篓，不会删除应用本体与个人配置。"
+        if liveRunning {
+            info += "\n\n注意：「\(app.name)」当前正在运行，建议先退出应用后再清理。"
+        }
+        alert.informativeText = info
         alert.addButton(withTitle: "清理缓存")
         alert.addButton(withTitle: "取消")
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -369,7 +384,7 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         guard let app = selectedApp, let window else { return }
         if app.isSystemApp { return }
 
-        if app.isRunning {
+        if isAppCurrentlyRunning(app) {
             let runningAlert = NSAlert()
             runningAlert.alertStyle = .warning
             runningAlert.messageText = "「\(app.name)」正在运行中"
@@ -416,6 +431,18 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         updateCards()
         updateInspector()
         onDiskChanged?()
+    }
+
+    private func isAppCurrentlyRunning(_ app: InstalledApp) -> Bool {
+        if !app.bundleIdentifier.isEmpty {
+            return NSWorkspace.shared.runningApplications.contains {
+                !$0.isTerminated && $0.bundleIdentifier == app.bundleIdentifier
+            }
+        }
+        let targetPath = URL(fileURLWithPath: app.bundlePath).standardizedFileURL.path
+        return NSWorkspace.shared.runningApplications.contains {
+            !$0.isTerminated && $0.bundleURL?.standardizedFileURL.path == targetPath
+        }
     }
 
     @objc private func toggleRelatedCheck(_ sender: NSButton) {

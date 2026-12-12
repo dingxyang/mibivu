@@ -47,6 +47,12 @@ fi
 if [[ -n "${MIBIVU_BUILD:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${MIBIVU_BUILD}" "$stage/Contents/Info.plist"
 fi
+if [[ -n "${MIBIVU_GITHUB_REPO:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :MibivuGitHubRepository ${MIBIVU_GITHUB_REPO}" "$stage/Contents/Info.plist"
+fi
+if [[ -n "${MIBIVU_UPDATER_PUBLIC_KEY:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :MibivuUpdaterPublicKey ${MIBIVU_UPDATER_PUBLIC_KEY}" "$stage/Contents/Info.plist"
+fi
 plutil -lint "$stage/Contents/Info.plist"
 codesign --force --sign - "$stage"
 codesign --verify --strict "$stage"
@@ -56,9 +62,17 @@ echo "$output/Mibivu.app"
 if [[ "${MIBIVU_ARCHIVE:-}" == 1 ]]; then
   version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$stage/Contents/Info.plist")"
   archive="$output/Mibivu-${version}.zip"
-  rm -f "$archive" "${archive}.sha256"
+  rm -f "$archive" "${archive}.sha256" "${archive}.sig"
   ditto -c -k --sequesterRsrc --keepParent "$output/Mibivu.app" "$archive"
   (cd "$output" && shasum -a 256 "$(basename "$archive")" > "$(basename "$archive").sha256")
   echo "$archive"
   echo "${archive}.sha256"
+  if [[ -n "${MIBIVU_UPDATER_PRIVATE_KEY:-}" ]]; then
+    /usr/bin/swift "$root/Scripts/update-sign.swift" sign "$archive" "${archive}.sig"
+    pub_key="$(/usr/libexec/PlistBuddy -c 'Print :MibivuUpdaterPublicKey' "$stage/Contents/Info.plist" 2>/dev/null || true)"
+    if [[ -n "$pub_key" ]]; then
+      /usr/bin/swift "$root/Scripts/update-sign.swift" verify "$archive" "${archive}.sig" "$pub_key"
+    fi
+    echo "${archive}.sig"
+  fi
 fi

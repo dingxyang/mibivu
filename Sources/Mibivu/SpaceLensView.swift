@@ -49,6 +49,12 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
+    func triggerRescan() {
+        refreshVolumeBanner()
+        guard !isScanning else { return }
+        startScan(url: selectedRootURL)
+    }
+
     func cancelTasks() {
         activeTask?.cancel()
         activeTask = nil
@@ -63,6 +69,10 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         pane.documentView = doc
         doc.translatesAutoresizingMaskIntoConstraints = false
         doc.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
+        let minDocHeight = doc.heightAnchor.constraint(greaterThanOrEqualTo: pane.contentView.heightAnchor)
+        let idealDocHeight = doc.heightAnchor.constraint(equalTo: pane.contentView.heightAnchor)
+        idealDocHeight.priority = NSLayoutConstraint.Priority(200)
+        NSLayoutConstraint.activate([minDocHeight, idealDocHeight])
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "square.grid.3x3.topleft.filled", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = MibivuTheme.accentBright
@@ -95,6 +105,8 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scanButton.setContentHuggingPriority(.required, for: .horizontal)
 
         let header = horizontal([ident, spacer(), chooseDirButton, scanButton], spacing: 8)
+        header.setHuggingPriority(.required, for: .vertical)
+        header.setContentHuggingPriority(.required, for: .vertical)
 
         // Quick target presets + volume banner
         let homeBtn = makeInlineButton("主目录 ~", symbol: "house", target: self, action: #selector(scanHome))
@@ -109,6 +121,8 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         progressBar.widthAnchor.constraint(equalToConstant: 110).isActive = true
 
         let quickBar = horizontal([homeBtn, appsBtn, libBtn, dlBtn, spacer(), progressBar, statusLabel], spacing: 6)
+        quickBar.setHuggingPriority(.required, for: .vertical)
+        quickBar.setContentHuggingPriority(.required, for: .vertical)
 
         // Volume capacity strip
         diskBar.heightAnchor.constraint(equalToConstant: 8).isActive = true
@@ -116,8 +130,11 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             horizontal([label("主卷存储概览", size: 11, weight: .semibold, color: .secondaryLabelColor), spacer(), diskSummaryLabel], spacing: 8),
             diskBar
         ], spacing: 6)
+        volumeStack.setHuggingPriority(.required, for: .vertical)
+        volumeStack.setContentHuggingPriority(.required, for: .vertical)
         stretchHorizontally(volumeStack)
         let volumeBox = panelBox(volumeStack, inset: 10)
+        volumeBox.setContentHuggingPriority(.required, for: .vertical)
 
         // Breadcrumb bar
         backButton.title = "上一级"
@@ -134,6 +151,8 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         breadcrumbStack.spacing = 4
 
         let navBar = horizontal([backButton, breadcrumbStack, spacer(), currentSummary], spacing: 8)
+        navBar.setHuggingPriority(.required, for: .vertical)
+        navBar.setContentHuggingPriority(.required, for: .vertical)
 
         // Interactive Treemap
         treemap.heightAnchor.constraint(equalToConstant: 264).isActive = true
@@ -168,9 +187,15 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             label("目录明细（按占用降序 · 双击文件夹可下钻）", size: 13, weight: .semibold),
             spacer()
         ], spacing: 8)
-        let tableContent = stack([tableHeader, makeScrollableTable(childTable, height: 224)], spacing: 7)
+        tableHeader.setHuggingPriority(.required, for: .vertical)
+        tableHeader.setContentHuggingPriority(.required, for: .vertical)
+        let tableScroll = makeScrollableTable(childTable, minHeight: 224)
+        tableScroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let tableContent = stack([tableHeader, tableScroll], spacing: 7)
+        tableContent.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(tableContent)
         let tablePanel = panelBox(tableContent, inset: 10)
+        tablePanel.setContentHuggingPriority(.init(1), for: .vertical)
 
         let workspace = stack([header, quickBar, volumeBox, navBar, treemap, tablePanel], spacing: 12)
         stretchHorizontally(workspace)
@@ -241,16 +266,16 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         statusLabel.stringValue = "正在扫描 \(url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))…"
 
         let scanner = self.scanner
-        activeTask = Task {
-            let tree = await Task.detached(priority: .userInitiated) {
-                await scanner.scan(rootURL: url) { progress in
-                    Task { @MainActor [weak self] in
-                        self?.statusLabel.stringValue = "已扫描 \(progress.scannedFiles) 个文件 · \(Format.diskSize(progress.scannedBytes))"
-                    }
-                }
-            }.value
+        let onProgress: @Sendable (SpaceScanProgress) -> Void = { [weak self] progress in
+            Task { @MainActor in
+                guard let self, self.isScanning else { return }
+                self.statusLabel.stringValue = "已扫描 \(progress.scannedFiles) 个文件 · \(Format.diskSize(progress.scannedBytes))"
+            }
+        }
+        activeTask = Task { [weak self] in
+            let tree = await scanner.scan(rootURL: url, progress: onProgress)
 
-            guard !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled else { return }
             self.rootNode = tree
             self.currentPath = tree.path
             self.isScanning = false

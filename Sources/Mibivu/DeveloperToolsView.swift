@@ -1,0 +1,67 @@
+import AppKit
+
+@MainActor
+final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    private let table = NSTableView()
+    private let status = label("", size: 12, color: .secondaryLabelColor)
+    private var entries: [DeveloperToolEntry] = []
+    private var scan: Task<[DeveloperToolEntry], Never>?
+
+    init() {
+        super.init(frame: .zero)
+        let refresh = makeActionButton("刷新", symbol: "arrow.clockwise", target: self, action: #selector(rescan))
+        let header = horizontal([label("本地开发工具", size: 26, weight: .semibold), spacer(), status, refresh], spacing: 12)
+        configureDataTable(table, delegate: self, dataSource: self, columns: [
+            ("tool", "工具", 70, false), ("version", "版本", 160, true),
+            ("relationship", "管理来源与用途", 168, true), ("path", "位置", 285, true)
+        ])
+        let content = stack([header, makeScrollableTable(table)], spacing: 16)
+        stretchHorizontally(content)
+        pin(content, inset: 20)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func activateIfNeeded() {
+        if entries.isEmpty { rescan() }
+    }
+
+    func cancel() {
+        scan?.cancel()
+        scan = nil
+    }
+
+    @objc func rescan() {
+        guard scan == nil else { return }
+        status.stringValue = "正在查询版本…"
+        let task = Task.detached(priority: .utility) { DeveloperToolInventory.scan() }
+        scan = task
+        Task { [weak self] in
+            let rows = await task.value
+            guard let self, !task.isCancelled else { return }
+            entries = rows
+            table.reloadData()
+            status.stringValue = "检测到 \(rows.filter { $0.path != "—" }.count) 项安装"
+            scan = nil
+        }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let entry = entries[row]
+        let value: String
+        switch tableColumn?.identifier.rawValue {
+        case "tool": value = entry.name
+        case "version": value = entry.version
+        case "relationship": value = entry.relationship
+        default: value = entry.path
+        }
+        let field = label(value, size: 12)
+        field.lineBreakMode = .byTruncatingMiddle
+        field.toolTip = value
+        field.isSelectable = true
+        return field
+    }
+}

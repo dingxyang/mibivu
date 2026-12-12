@@ -5,9 +5,40 @@ final class TimelineView: NSView {
     enum Metric: Int { case footprint, resident, cpu }
 
     weak var recorder: RecorderController?
-    var metric = Metric.footprint { didSet { needsDisplay = true } }
-    private var hoveredSeconds: Double?
+    var metric = Metric.footprint {
+        didSet {
+            needsDisplay = true
+            hoverOverlay.needsDisplay = true
+        }
+    }
+    private var hoveredSeconds: Double? {
+        didSet {
+            if hoveredSeconds != oldValue {
+                hoverOverlay.needsDisplay = true
+            }
+        }
+    }
     private var tracking: NSTrackingArea?
+    private let hoverOverlay = TimelineHoverOverlayView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        hoverOverlay.timeline = self
+        hoverOverlay.autoresizingMask = [.width, .height]
+        hoverOverlay.frame = bounds
+        addSubview(hoverOverlay)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var needsDisplay: Bool {
+        didSet {
+            if needsDisplay {
+                hoverOverlay.needsDisplay = true
+            }
+        }
+    }
 
     static let totalColor = NSColor(srgbRed: 0.38, green: 0.97, blue: 0.79, alpha: 1)
     static let mainColor = NSColor(srgbRed: 0.53, green: 0.67, blue: 1, alpha: 1)
@@ -47,7 +78,6 @@ final class TimelineView: NSView {
         }
         let position = (local.x - plot.minX) / plot.width * duration
         hoveredSeconds = max(0, min(duration, position))
-        needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) { clearHover() }
@@ -55,7 +85,6 @@ final class TimelineView: NSView {
     func clearHover() {
         if hoveredSeconds != nil {
             hoveredSeconds = nil
-            needsDisplay = true
         }
     }
 
@@ -106,9 +135,9 @@ final class TimelineView: NSView {
             return
         }
 
-        let x = { (seconds: Double) in plot.minX + min(1, max(0, seconds / span)) * plot.width }
-        let yMemory = { (bytes: UInt64) in plot.maxY - min(1, Double(bytes) / (top * 1_048_576)) * plot.height }
-        let yCPU = { (percent: Double) in plot.maxY - min(1, max(0, percent) / top) * plot.height }
+        let x: (Double) -> CGFloat = { seconds in plot.minX + CGFloat(min(1, max(0, seconds / span))) * plot.width }
+        let yMemory: (UInt64) -> CGFloat = { bytes in plot.maxY - CGFloat(min(1, Double(bytes) / (top * 1_048_576))) * plot.height }
+        let yCPU: (Double) -> CGFloat = { percent in plot.maxY - CGFloat(min(1, max(0, percent) / top)) * plot.height }
 
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: plot.insetBy(dx: -2, dy: -2)).addClip()
@@ -132,13 +161,20 @@ final class TimelineView: NSView {
         }
 
         NSGraphicsContext.restoreGraphicsState()
+    }
 
-        if let hoveredSeconds {
-            if sessions.count > 1 {
-                drawMultiHover(at: hoveredSeconds, sessions: sessions, plot: plot, x: x, axis: axis)
-            } else if let frames = sessions.first?.recording.frames, let frame = nearestFrame(in: frames, to: hoveredSeconds) {
-                drawSingleHover(frame: frame, plot: plot, x: x, axis: axis)
-            }
+    fileprivate func drawHoverOverlay() {
+        let plot = plotRect
+        guard plot.width > 30, plot.height > 30, let hoveredSeconds else { return }
+        let sessions = recorder?.sessions ?? []
+        guard sessions.contains(where: { !$0.recording.frames.isEmpty }) else { return }
+        let span = duration
+        let axis = NSColor(srgbRed: 0.57, green: 0.64, blue: 0.70, alpha: 1)
+        let x: (Double) -> CGFloat = { seconds in plot.minX + CGFloat(min(1, max(0, seconds / span))) * plot.width }
+        if sessions.count > 1 {
+            drawMultiHover(at: hoveredSeconds, sessions: sessions, plot: plot, x: x, axis: axis)
+        } else if let frames = sessions.first?.recording.frames, let frame = nearestFrame(in: frames, to: hoveredSeconds) {
+            drawSingleHover(frame: frame, plot: plot, x: x, axis: axis)
         }
     }
 
@@ -217,12 +253,22 @@ final class TimelineView: NSView {
         if let dash {
             path.setLineDash(dash, count: dash.count, phase: 0)
         }
+
+        let maxBuckets = max(200, Int(plotRect.width))
+        let sampledFrames: [Frame]
+        if frames.count > maxBuckets * 2 {
+            sampledFrames = downsample(frames: frames, bucketCount: maxBuckets, yValue: yValue)
+        } else {
+            sampledFrames = frames
+        }
+
         var previous: Double?
         var lastPoint: NSPoint?
-        for frame in frames {
+        for frame in sampledFrames {
             guard let yPos = yValue(frame) else { previous = nil; continue }
             let point = NSPoint(x: x(frame.seconds), y: yPos)
-            if let previous, frame.seconds - previous <= 3.1 { path.line(to: point) }
+            let gapLimit = frames.count > maxBuckets * 2 ? max(3.1, (duration / Double(maxBuckets)) * 3.0) : 3.1
+            if let previous, frame.seconds - previous <= gapLimit { path.line(to: point) }
             else { path.move(to: point) }
             previous = frame.seconds
             lastPoint = point
@@ -233,6 +279,45 @@ final class TimelineView: NSView {
             color.setFill()
             NSBezierPath(ovalIn: .init(x: lastPoint.x - 2.5, y: lastPoint.y - 2.5, width: 5, height: 5)).fill()
         }
+    }
+
+    /// Preserves first, min, max, and last samples within each horizontal pixel bucket so peaks/spikes never disappear.
+    private func downsample(frames: [Frame], bucketCount: Int, yValue: (Frame) -> CGFloat?) -> [Frame] {
+        guard frames.count > bucketCount * 2, bucketCount > 0 else { return frames }
+        let span = max(0.001, duration)
+        var result: [Frame] = []
+        result.reserveCapacity(bucketCount * 4)
+
+        var idx = 0
+        while idx < frames.count {
+            let bucket = Int((frames[idx].seconds / span) * Double(bucketCount))
+            var end = idx + 1
+            while end < frames.count && Int((frames[end].seconds / span) * Double(bucketCount)) == bucket {
+                end += 1
+            }
+
+            if end - idx <= 4 {
+                for i in idx..<end { result.append(frames[i]) }
+            } else {
+                var minIdx: Int?
+                var maxIdx: Int?
+                var minY = CGFloat.infinity
+                var maxY = -CGFloat.infinity
+                for i in idx..<end {
+                    if let y = yValue(frames[i]) {
+                        if y < minY { minY = y; minIdx = i }
+                        if y > maxY { maxY = y; maxIdx = i }
+                    }
+                }
+                var chosen: [Int] = [idx, end - 1]
+                if let minIdx, !chosen.contains(minIdx) { chosen.append(minIdx) }
+                if let maxIdx, !chosen.contains(maxIdx) { chosen.append(maxIdx) }
+                chosen.sort()
+                for i in chosen { result.append(frames[i]) }
+            }
+            idx = end
+        }
+        return result
     }
 
     private func drawSingleHover(frame: Frame, plot: CGRect, x: (Double) -> CGFloat, axis: NSColor) {
@@ -327,5 +412,16 @@ final class TimelineView: NSView {
         path.line(to: to)
         color.setStroke()
         path.stroke()
+    }
+}
+
+private final class TimelineHoverOverlayView: NSView {
+    weak var timeline: TimelineView?
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        timeline?.drawHoverOverlay()
     }
 }

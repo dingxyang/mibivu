@@ -137,21 +137,55 @@ public struct AppManager: Sendable {
     ) async -> [InstalledApp] {
         let dirs = applicationDirs ?? Self.defaultApplicationDirectories(homeDirectory: homeDirectory)
         let bundleURLs = discoverAppBundles(in: dirs)
+        let metadatas = bundleURLs.map { readAppMetadata(at: $0) }
+        let allLowerBundleIDs = Set(metadatas.map { $0.bundleIdentifier.lowercased() }.filter { !$0.isEmpty })
         let libraryIndex = buildLibraryIndex(homeDirectory: homeDirectory)
-        let total = bundleURLs.count
+        let sizeCache = LibrarySizeCache()
+        let total = metadatas.count
+        guard total > 0 else { return [] }
 
-        var apps: [InstalledApp] = []
-        apps.reserveCapacity(total)
+        let apps: [InstalledApp] = await withTaskGroup(of: InstalledApp?.self) { group in
+            let maxConcurrent = 6
+            var iterator = metadatas.makeIterator()
+            var active = 0
+            var completed = 0
+            var collected: [InstalledApp] = []
+            collected.reserveCapacity(total)
 
-        for (index, url) in bundleURLs.enumerated() {
-            if Task.isCancelled { break }
-            let app = inspectAppBundle(
-                at: url,
-                libraryIndex: libraryIndex,
-                runningBundleIDs: runningBundleIDs
-            )
-            progress?(index + 1, total, app.name)
-            apps.append(app)
+            while active < maxConcurrent, let meta = iterator.next() {
+                active += 1
+                group.addTask {
+                    if Task.isCancelled { return nil }
+                    return self.inspectAppBundle(
+                        metadata: meta,
+                        libraryIndex: libraryIndex,
+                        allLowerBundleIDs: allLowerBundleIDs,
+                        sizeCache: sizeCache,
+                        runningBundleIDs: runningBundleIDs
+                    )
+                }
+            }
+
+            for await result in group {
+                if let app = result {
+                    completed += 1
+                    progress?(completed, total, app.name)
+                    collected.append(app)
+                }
+                if !Task.isCancelled, let next = iterator.next() {
+                    group.addTask {
+                        if Task.isCancelled { return nil }
+                        return self.inspectAppBundle(
+                            metadata: next,
+                            libraryIndex: libraryIndex,
+                            allLowerBundleIDs: allLowerBundleIDs,
+                            sizeCache: sizeCache,
+                            runningBundleIDs: runningBundleIDs
+                        )
+                    }
+                }
+            }
+            return collected
         }
 
         return apps.sorted { $0.totalSizeBytes > $1.totalSizeBytes }
@@ -199,10 +233,38 @@ public struct AppManager: Sendable {
         return found
     }
 
-    private struct LibraryEntry {
+    private struct LibraryEntry: Sendable {
         let kind: AppRelatedFileKind
         let url: URL
         let lowerName: String
+    }
+
+    private struct AppMetadata: Sendable {
+        let url: URL
+        let name: String
+        let fallbackName: String
+        let bundleIdentifier: String
+        let version: String
+    }
+
+    private final class LibrarySizeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cache: [String: UInt64] = [:]
+
+        func size(for url: URL, path: String) -> UInt64 {
+            lock.lock()
+            if let existing = cache[path] {
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+
+            let measured = FileSizeScanner.measure(url: url).bytes
+            lock.lock()
+            cache[path] = measured
+            lock.unlock()
+            return measured
+        }
     }
 
     private func buildLibraryIndex(homeDirectory: URL) -> [LibraryEntry] {
@@ -240,11 +302,7 @@ public struct AppManager: Sendable {
         return entries
     }
 
-    private func inspectAppBundle(
-        at url: URL,
-        libraryIndex: [LibraryEntry],
-        runningBundleIDs: Set<String>
-    ) -> InstalledApp {
+    private func readAppMetadata(at url: URL) -> AppMetadata {
         let infoURL = url.appendingPathComponent("Contents/Info.plist")
         let info = NSDictionary(contentsOf: infoURL) as? [String: Any] ?? [:]
 
@@ -260,35 +318,73 @@ public struct AppManager: Sendable {
         let buildVersion = info["CFBundleVersion"] as? String
         let version = (shortVersion?.isEmpty == false ? shortVersion : buildVersion) ?? "—"
 
+        return AppMetadata(
+            url: url,
+            name: name,
+            fallbackName: fallbackName,
+            bundleIdentifier: bundleID,
+            version: version
+        )
+    }
+
+    private func inspectAppBundle(
+        metadata: AppMetadata,
+        libraryIndex: [LibraryEntry],
+        allLowerBundleIDs: Set<String>,
+        sizeCache: LibrarySizeCache,
+        runningBundleIDs: Set<String>
+    ) -> InstalledApp {
+        let url = metadata.url
         let bundleSize = FileSizeScanner.measure(url: url).bytes
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         let isSystem = url.standardizedFileURL.path.hasPrefix("/System/")
 
         let related = findRelatedFiles(
-            appName: name,
-            fallbackName: fallbackName,
-            bundleIdentifier: bundleID,
-            libraryIndex: libraryIndex
+            appName: metadata.name,
+            fallbackName: metadata.fallbackName,
+            bundleIdentifier: metadata.bundleIdentifier,
+            libraryIndex: libraryIndex,
+            allLowerBundleIDs: allLowerBundleIDs,
+            sizeCache: sizeCache
         )
 
         return InstalledApp(
-            name: name,
-            bundleIdentifier: bundleID,
-            version: version,
+            name: metadata.name,
+            bundleIdentifier: metadata.bundleIdentifier,
+            version: metadata.version,
             bundlePath: url.standardizedFileURL.path,
             bundleSizeBytes: bundleSize,
             relatedFiles: related,
             modifiedDate: modified,
-            isRunning: !bundleID.isEmpty && runningBundleIDs.contains(bundleID),
+            isRunning: !metadata.bundleIdentifier.isEmpty && runningBundleIDs.contains(metadata.bundleIdentifier),
             isSystemApp: isSystem
         )
+    }
+
+    private static func belongsToMoreSpecificInstalledApp(
+        entryLowerName: String,
+        currentLowerBundleID: String,
+        allLowerBundleIDs: Set<String>
+    ) -> Bool {
+        let prefix = "\(currentLowerBundleID)."
+        for otherID in allLowerBundleIDs where otherID.count > currentLowerBundleID.count && otherID.hasPrefix(prefix) {
+            if entryLowerName == otherID ||
+                entryLowerName == "\(otherID).plist" ||
+                entryLowerName == "\(otherID).savedstate" ||
+                entryLowerName.hasPrefix("\(otherID).") {
+                return true
+            }
+        }
+        return false
     }
 
     private func findRelatedFiles(
         appName: String,
         fallbackName: String,
         bundleIdentifier: String,
-        libraryIndex: [LibraryEntry]
+        libraryIndex: [LibraryEntry],
+        allLowerBundleIDs: Set<String>,
+        sizeCache: LibrarySizeCache
     ) -> [AppRelatedFile] {
         let lowerBundleID = bundleIdentifier.lowercased()
         let candidateNames: Set<String> = Set(
@@ -305,9 +401,14 @@ public struct AppManager: Sendable {
             if !lowerBundleID.isEmpty {
                 if entry.lowerName == lowerBundleID ||
                     entry.lowerName == "\(lowerBundleID).plist" ||
-                    entry.lowerName == "\(lowerBundleID).savedstate" ||
-                    entry.lowerName.hasPrefix("\(lowerBundleID).") {
+                    entry.lowerName == "\(lowerBundleID).savedstate" {
                     isMatch = true
+                } else if entry.lowerName.hasPrefix("\(lowerBundleID).") {
+                    isMatch = !Self.belongsToMoreSpecificInstalledApp(
+                        entryLowerName: entry.lowerName,
+                        currentLowerBundleID: lowerBundleID,
+                        allLowerBundleIDs: allLowerBundleIDs
+                    )
                 } else if entry.kind == .appSupport || entry.kind == .caches || entry.kind == .logs {
                     isMatch = candidateNames.contains(entry.lowerName)
                 } else {
@@ -322,7 +423,7 @@ public struct AppManager: Sendable {
             let path = entry.url.standardizedFileURL.path
             guard seenPaths.insert(path).inserted else { continue }
 
-            let size = FileSizeScanner.measure(url: entry.url).bytes
+            let size = sizeCache.size(for: entry.url, path: path)
             matched.append(AppRelatedFile(
                 kind: entry.kind,
                 name: entry.url.lastPathComponent,

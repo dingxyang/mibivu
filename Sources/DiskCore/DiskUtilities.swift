@@ -54,19 +54,23 @@ public enum FileSizeScanner {
         public let itemCount: Int
     }
 
+    private static let measureKeys: [URLResourceKey] = [
+        .isRegularFileKey,
+        .isDirectoryKey,
+        .isSymbolicLinkKey,
+        .linkCountKey,
+        .fileResourceIdentifierKey,
+        .totalFileAllocatedSizeKey,
+        .fileAllocatedSizeKey,
+        .fileSizeKey
+    ]
+    private static let measureKeySet: Set<URLResourceKey> = Set(measureKeys)
+
     /// Computes allocated disk size (or logical file size fallback) for a file or directory.
-    /// Does not follow symbolic links.
+    /// Does not follow symbolic links and deduplicates hard-linked files within the measured subtree.
     public static func measure(url: URL, checkCancellation: Bool = true) -> Measurement {
         let fm = FileManager.default
-        let keys: [URLResourceKey] = [
-            .isRegularFileKey,
-            .isDirectoryKey,
-            .isSymbolicLinkKey,
-            .totalFileAllocatedSizeKey,
-            .fileAllocatedSizeKey,
-            .fileSizeKey
-        ]
-        guard let values = try? url.resourceValues(forKeys: Set(keys)) else {
+        guard let values = try? url.resourceValues(forKeys: measureKeySet) else {
             return Measurement(bytes: 0, itemCount: 0)
         }
         if values.isSymbolicLink == true {
@@ -79,7 +83,7 @@ public enum FileSizeScanner {
 
         guard let enumerator = fm.enumerator(
             at: url,
-            includingPropertiesForKeys: keys,
+            includingPropertiesForKeys: measureKeys,
             options: [],
             errorHandler: { _, _ in true }
         ) else {
@@ -88,11 +92,12 @@ public enum FileSizeScanner {
 
         var totalBytes: UInt64 = 0
         var count = 0
+        var seenHardlinks: Set<AnyHashable> = []
         while let next = enumerator.nextObject() as? URL {
             if checkCancellation && (count & 0xFF) == 0 && Task.isCancelled {
                 break
             }
-            guard let itemValues = try? next.resourceValues(forKeys: Set(keys)) else { continue }
+            guard let itemValues = try? next.resourceValues(forKeys: measureKeySet) else { continue }
             if itemValues.isSymbolicLink == true {
                 if itemValues.isDirectory == true {
                     enumerator.skipDescendants()
@@ -100,8 +105,14 @@ public enum FileSizeScanner {
                 continue
             }
             if itemValues.isDirectory != true {
-                totalBytes &+= allocatedSize(from: itemValues)
                 count += 1
+                if let links = itemValues.linkCount, links > 1,
+                   let resourceID = itemValues.fileResourceIdentifier as? AnyHashable {
+                    if !seenHardlinks.insert(resourceID).inserted {
+                        continue
+                    }
+                }
+                totalBytes &+= allocatedSize(from: itemValues)
             }
         }
         return Measurement(bytes: totalBytes, itemCount: max(1, count))

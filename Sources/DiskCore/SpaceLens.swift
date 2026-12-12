@@ -126,20 +126,28 @@ private final class ScanCounter: @unchecked Sendable {
     private var files = 0
     private var bytes: UInt64 = 0
     private var lastReportTime = CFAbsoluteTimeGetCurrent()
+    private var seenHardlinks: Set<AnyHashable> = []
 
-    func record(bytes addedBytes: UInt64, path: String, progress: (@Sendable (SpaceScanProgress) -> Void)?) {
-        guard let progress else { return }
+    func claimHardlink(_ id: AnyHashable) -> Bool {
         lock.lock()
-        files += 1
+        defer { lock.unlock() }
+        return seenHardlinks.insert(id).inserted
+    }
+
+    func record(bytes addedBytes: UInt64, files addedFiles: Int = 1, path: String, progress: (@Sendable (SpaceScanProgress) -> Void)?) {
+        lock.lock()
+        files += addedFiles
         bytes &+= addedBytes
-        let now = CFAbsoluteTimeGetCurrent()
         var snapshot: SpaceScanProgress?
-        if now - lastReportTime >= 0.08 {
-            lastReportTime = now
-            snapshot = SpaceScanProgress(scannedFiles: files, scannedBytes: bytes, currentPath: path)
+        if progress != nil {
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastReportTime >= 0.08 {
+                lastReportTime = now
+                snapshot = SpaceScanProgress(scannedFiles: files, scannedBytes: bytes, currentPath: path)
+            }
         }
         lock.unlock()
-        if let snapshot {
+        if let snapshot, let progress {
             progress(snapshot)
         }
     }
@@ -152,6 +160,18 @@ private final class ScanCounter: @unchecked Sendable {
 }
 
 public struct SpaceScanner: Sendable {
+    private static let scanKeys: [URLResourceKey] = [
+        .isDirectoryKey,
+        .isSymbolicLinkKey,
+        .isPackageKey,
+        .linkCountKey,
+        .fileResourceIdentifierKey,
+        .totalFileAllocatedSizeKey,
+        .fileAllocatedSizeKey,
+        .fileSizeKey
+    ]
+    private static let scanKeySet: Set<URLResourceKey> = Set(scanKeys)
+
     public let maxDepth: Int
 
     public init(maxDepth: Int = 10) {
@@ -163,49 +183,48 @@ public struct SpaceScanner: Sendable {
         progress: (@Sendable (SpaceScanProgress) -> Void)? = nil
     ) async -> SpaceNode {
         let standardized = rootURL.resolvingSymlinksInPath().standardizedFileURL
+        let rootPath = standardized.path
         let counter = ScanCounter()
-        let node = await scanDirectoryConcurrent(url: standardized, depth: 0, counter: counter, progress: progress)
-        progress?(counter.finalSnapshot(path: standardized.path))
+        let node = await scanDirectoryConcurrent(url: standardized, canonicalPath: rootPath, depth: 0, counter: counter, progress: progress)
+        progress?(counter.finalSnapshot(path: rootPath))
         return node
+    }
+
+    private static func childCanonicalPath(parent: String, name: String) -> String {
+        parent == "/" ? "/\(name)" : "\(parent)/\(name)"
     }
 
     private func scanDirectoryConcurrent(
         url: URL,
+        canonicalPath: String,
         depth: Int,
         counter: ScanCounter,
         progress: (@Sendable (SpaceScanProgress) -> Void)?
     ) async -> SpaceNode {
         let fm = FileManager.default
-        let keys: [URLResourceKey] = [
-            .isDirectoryKey,
-            .isSymbolicLinkKey,
-            .isPackageKey,
-            .totalFileAllocatedSizeKey,
-            .fileAllocatedSizeKey,
-            .fileSizeKey
-        ]
-
         guard let entries = try? fm.contentsOfDirectory(
             at: url,
-            includingPropertiesForKeys: keys,
+            includingPropertiesForKeys: Self.scanKeys,
             options: []
         ) else {
-            return SpaceNode(name: displayName(for: url), path: url.path, sizeBytes: 0, isDirectory: true, fileCount: 0)
+            return SpaceNode(name: displayName(for: url), path: canonicalPath, sizeBytes: 0, isDirectory: true, fileCount: 0)
         }
 
-        // Parallelize top-level children for fast scanning on multi-core Macs
-        if depth == 0 && entries.count > 1 {
+        // Parallelize across first two directory levels so large subtrees (e.g. ~/Library) fan out across cores
+        if depth <= 1 && entries.count > 1 {
+            let maxConcurrent = depth == 0 ? 6 : 4
             let children: [SpaceNode] = await withTaskGroup(of: SpaceNode?.self) { group in
-                let maxConcurrent = 6
                 var iterator = entries.makeIterator()
                 var active = 0
                 var collected: [SpaceNode] = []
+                collected.reserveCapacity(entries.count)
 
                 while active < maxConcurrent, let entry = iterator.next() {
                     active += 1
+                    let entryPath = Self.childCanonicalPath(parent: canonicalPath, name: entry.lastPathComponent)
                     group.addTask {
                         if Task.isCancelled { return nil }
-                        return self.scanEntrySync(url: entry, depth: depth + 1, keys: keys, counter: counter, progress: progress)
+                        return await self.scanEntry(url: entry, canonicalPath: entryPath, depth: depth + 1, counter: counter, progress: progress)
                     }
                 }
 
@@ -214,9 +233,10 @@ public struct SpaceScanner: Sendable {
                         collected.append(node)
                     }
                     if !Task.isCancelled, let next = iterator.next() {
+                        let nextPath = Self.childCanonicalPath(parent: canonicalPath, name: next.lastPathComponent)
                         group.addTask {
                             if Task.isCancelled { return nil }
-                            return self.scanEntrySync(url: next, depth: depth + 1, keys: keys, counter: counter, progress: progress)
+                            return await self.scanEntry(url: next, canonicalPath: nextPath, depth: depth + 1, counter: counter, progress: progress)
                         }
                     }
                 }
@@ -228,7 +248,7 @@ public struct SpaceScanner: Sendable {
             let totalFiles = sorted.reduce(0) { $0 + $1.fileCount }
             return SpaceNode(
                 name: displayName(for: url),
-                path: SpaceNode.canonicalPath(url.path),
+                path: canonicalPath,
                 sizeBytes: totalSize,
                 isDirectory: true,
                 fileCount: totalFiles,
@@ -236,29 +256,27 @@ public struct SpaceScanner: Sendable {
             )
         }
 
-        return scanDirectorySync(url: url, depth: depth, keys: keys, counter: counter, progress: progress)
+        return scanDirectorySync(url: url, canonicalPath: canonicalPath, depth: depth, counter: counter, progress: progress)
     }
 
-    private func scanEntrySync(
+    private func scanEntry(
         url: URL,
+        canonicalPath: String,
         depth: Int,
-        keys: [URLResourceKey],
         counter: ScanCounter,
         progress: (@Sendable (SpaceScanProgress) -> Void)?
-    ) -> SpaceNode? {
+    ) async -> SpaceNode? {
         if Task.isCancelled { return nil }
-        guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: Self.scanKeySet) else { return nil }
         if values.isSymbolicLink == true { return nil }
 
         if values.isDirectory == true {
-            // Treat .app / packages or deep folders as leaf measurements to keep tree fast & responsive
             if values.isPackage == true || depth >= maxDepth {
                 let measurement = FileSizeScanner.measure(url: url)
-                let cpath = SpaceNode.canonicalPath(url.path)
-                counter.record(bytes: measurement.bytes, path: cpath, progress: progress)
+                counter.record(bytes: measurement.bytes, files: measurement.itemCount, path: canonicalPath, progress: progress)
                 return SpaceNode(
                     name: url.lastPathComponent,
-                    path: cpath,
+                    path: canonicalPath,
                     sizeBytes: measurement.bytes,
                     isDirectory: values.isPackage != true,
                     fileCount: measurement.itemCount,
@@ -266,15 +284,17 @@ public struct SpaceScanner: Sendable {
                     children: []
                 )
             }
-            return scanDirectorySync(url: url, depth: depth, keys: keys, counter: counter, progress: progress)
+            if depth <= 1 {
+                return await scanDirectoryConcurrent(url: url, canonicalPath: canonicalPath, depth: depth, counter: counter, progress: progress)
+            }
+            return scanDirectorySync(url: url, canonicalPath: canonicalPath, depth: depth, counter: counter, progress: progress)
         }
 
-        let size = FileSizeScanner.allocatedSize(from: values)
-        let cpath = SpaceNode.canonicalPath(url.path)
-        counter.record(bytes: size, path: cpath, progress: progress)
+        let size = deduplicatedFileSize(values: values, counter: counter)
+        counter.record(bytes: size, path: canonicalPath, progress: progress)
         return SpaceNode(
             name: url.lastPathComponent,
-            path: cpath,
+            path: canonicalPath,
             sizeBytes: size,
             isDirectory: false,
             fileCount: 1,
@@ -283,28 +303,78 @@ public struct SpaceScanner: Sendable {
         )
     }
 
+    private func scanEntrySync(
+        url: URL,
+        canonicalPath: String,
+        depth: Int,
+        counter: ScanCounter,
+        progress: (@Sendable (SpaceScanProgress) -> Void)?
+    ) -> SpaceNode? {
+        if Task.isCancelled { return nil }
+        guard let values = try? url.resourceValues(forKeys: Self.scanKeySet) else { return nil }
+        if values.isSymbolicLink == true { return nil }
+
+        if values.isDirectory == true {
+            // Treat .app / packages or deep folders as leaf measurements to keep tree fast & responsive
+            if values.isPackage == true || depth >= maxDepth {
+                let measurement = FileSizeScanner.measure(url: url)
+                counter.record(bytes: measurement.bytes, files: measurement.itemCount, path: canonicalPath, progress: progress)
+                return SpaceNode(
+                    name: url.lastPathComponent,
+                    path: canonicalPath,
+                    sizeBytes: measurement.bytes,
+                    isDirectory: values.isPackage != true,
+                    fileCount: measurement.itemCount,
+                    fileExtension: url.pathExtension.lowercased(),
+                    children: []
+                )
+            }
+            return scanDirectorySync(url: url, canonicalPath: canonicalPath, depth: depth, counter: counter, progress: progress)
+        }
+
+        let size = deduplicatedFileSize(values: values, counter: counter)
+        counter.record(bytes: size, path: canonicalPath, progress: progress)
+        return SpaceNode(
+            name: url.lastPathComponent,
+            path: canonicalPath,
+            sizeBytes: size,
+            isDirectory: false,
+            fileCount: 1,
+            fileExtension: url.pathExtension.lowercased(),
+            children: []
+        )
+    }
+
+    private func deduplicatedFileSize(values: URLResourceValues, counter: ScanCounter) -> UInt64 {
+        if let links = values.linkCount, links > 1,
+           let resourceID = values.fileResourceIdentifier as? AnyHashable {
+            guard counter.claimHardlink(resourceID) else { return 0 }
+        }
+        return FileSizeScanner.allocatedSize(from: values)
+    }
+
     private func scanDirectorySync(
         url: URL,
+        canonicalPath: String,
         depth: Int,
-        keys: [URLResourceKey],
         counter: ScanCounter,
         progress: (@Sendable (SpaceScanProgress) -> Void)?
     ) -> SpaceNode {
         let fm = FileManager.default
-        let cpath = SpaceNode.canonicalPath(url.path)
         guard let entries = try? fm.contentsOfDirectory(
             at: url,
-            includingPropertiesForKeys: keys,
+            includingPropertiesForKeys: Self.scanKeys,
             options: []
         ) else {
-            return SpaceNode(name: displayName(for: url), path: cpath, sizeBytes: 0, isDirectory: true, fileCount: 0)
+            return SpaceNode(name: displayName(for: url), path: canonicalPath, sizeBytes: 0, isDirectory: true, fileCount: 0)
         }
 
         var children: [SpaceNode] = []
         children.reserveCapacity(entries.count)
         for entry in entries {
             if Task.isCancelled { break }
-            if let child = scanEntrySync(url: entry, depth: depth + 1, keys: keys, counter: counter, progress: progress) {
+            let childPath = Self.childCanonicalPath(parent: canonicalPath, name: entry.lastPathComponent)
+            if let child = scanEntrySync(url: entry, canonicalPath: childPath, depth: depth + 1, counter: counter, progress: progress) {
                 children.append(child)
             }
         }
@@ -314,7 +384,7 @@ public struct SpaceScanner: Sendable {
         let totalFiles = sorted.reduce(0) { $0 + $1.fileCount }
         return SpaceNode(
             name: displayName(for: url),
-            path: cpath,
+            path: canonicalPath,
             sizeBytes: totalSize,
             isDirectory: true,
             fileCount: totalFiles,

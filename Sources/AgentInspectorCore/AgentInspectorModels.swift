@@ -2,24 +2,45 @@ import Foundation
 
 public enum AgentKind: String, CaseIterable, Sendable, Identifiable {
     case claude
+    case codex
+    case agy
+    case gemini
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .claude: "Claude"
+        case .codex: "Codex"
+        case .agy: "AGY"
+        case .gemini: "Gemini"
         }
     }
 
     public var subtitle: String {
         switch self {
         case .claude: "Claude Code CLI 与 Claude Desktop"
+        case .codex: "OpenAI Codex CLI 与 Codex Desktop"
+        case .agy: "Antigravity CLI 与 Antigravity IDE"
+        case .gemini: "Gemini CLI 终端助手"
         }
     }
 
     public var symbolName: String {
         switch self {
         case .claude: "sparkles.rectangle.stack"
+        case .codex: "terminal"
+        case .agy: "wand.and.stars"
+        case .gemini: "sparkles"
+        }
+    }
+
+    public var configDirectoryDisplayName: String {
+        switch self {
+        case .claude: "~/.claude"
+        case .codex: "~/.codex"
+        case .agy: "~/.gemini/antigravity"
+        case .gemini: "~/.gemini"
         }
     }
 }
@@ -400,7 +421,14 @@ public struct AgentInspectorRegistry: Sendable {
 
     private let providers: [AgentKind: any AgentInspectorProvider]
 
-    public init(providers: [any AgentInspectorProvider] = [ClaudeInspector()]) {
+    public init(
+        providers: [any AgentInspectorProvider] = [
+            ClaudeInspector(),
+            CodexInspector(),
+            AgyInspector(),
+            GeminiInspector()
+        ]
+    ) {
         var map: [AgentKind: any AgentInspectorProvider] = [:]
         for provider in providers {
             map[provider.kind] = provider

@@ -112,7 +112,7 @@ func makeInlineButton(_ title: String, symbol: String? = nil, target: AnyObject,
 }
 
 @MainActor
-func makeScrollableTable(_ table: NSTableView, height: CGFloat? = nil) -> NSScrollView {
+func makeScrollableTable(_ table: NSTableView, height: CGFloat? = nil, minHeight: CGFloat? = nil) -> NSScrollView {
     let scroll = NSScrollView()
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
@@ -120,8 +120,31 @@ func makeScrollableTable(_ table: NSTableView, height: CGFloat? = nil) -> NSScro
     scroll.documentView = table
     if let height {
         scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+    } else if let minHeight {
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight).isActive = true
     }
     return scroll
+}
+
+@MainActor
+func centeredCell(_ child: NSView, trailing: Bool = false, centerX: Bool = false) -> NSView {
+    let container = NSView()
+    container.addSubview(child)
+    child.translatesAutoresizingMaskIntoConstraints = false
+    var constraints: [NSLayoutConstraint] = [
+        child.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+    ]
+    if centerX {
+        constraints.append(child.centerXAnchor.constraint(equalTo: container.centerXAnchor))
+    } else if trailing {
+        constraints.append(child.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor))
+        constraints.append(child.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4))
+    } else {
+        constraints.append(child.leadingAnchor.constraint(equalTo: container.leadingAnchor))
+        constraints.append(child.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor))
+    }
+    NSLayoutConstraint.activate(constraints)
+    return container
 }
 
 @MainActor

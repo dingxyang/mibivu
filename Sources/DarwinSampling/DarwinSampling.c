@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/proc_info.h>
@@ -72,10 +73,19 @@ MBUsage mb_usage(pid_t pid) {
     return (MBUsage){0};
 }
 
-double mb_cpu_seconds(uint64_t ticks) {
+static pthread_once_t mb_timebase_once = PTHREAD_ONCE_INIT;
+static double mb_ticks_to_seconds = 0;
+
+static void mb_init_timebase(void) {
     mach_timebase_info_data_t timebase = {0};
-    if (mach_timebase_info(&timebase) != KERN_SUCCESS || !timebase.denom) return 0;
-    return (double)ticks * timebase.numer / timebase.denom / 1e9;
+    if (mach_timebase_info(&timebase) == KERN_SUCCESS && timebase.denom) {
+        mb_ticks_to_seconds = (double)timebase.numer / (double)timebase.denom / 1e9;
+    }
+}
+
+double mb_cpu_seconds(uint64_t ticks) {
+    pthread_once(&mb_timebase_once, mb_init_timebase);
+    return (double)ticks * mb_ticks_to_seconds;
 }
 
 uint64_t mb_resource_coalition(pid_t pid) {

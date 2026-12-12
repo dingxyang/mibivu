@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_VERSION="${{ inputs.version }}"
+          else
+            RAW_VERSION="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${RAW_VERSION#v}"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build universal app, archive, and sign
+        env:
+          MIBIVU_UNIVERSAL: "1"
+          MIBIVU_VERSION: ${{ steps.version.outputs.version }}
+          MIBIVU_BUILD: ${{ github.run_number }}
+          MIBIVU_GITHUB_REPO: ${{ github.repository }}
+          MIBIVU_ARCHIVE: "1"
+          MIBIVU_UPDATER_PRIVATE_KEY: ${{ secrets.MIBIVU_UPDATER_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${MIBIVU_UPDATER_PRIVATE_KEY:-}" ]]; then
+            echo "::error::Missing MIBIVU_UPDATER_PRIVATE_KEY secret. Run ./Scripts/update-sign.swift keygen to create a key pair."
+            exit 1
+          fi
+          PUB_KEY="$(/usr/libexec/PlistBuddy -c 'Print :MibivuUpdaterPublicKey' Assets/Info.plist 2>/dev/null || true)"
+          if [[ -z "$PUB_KEY" ]]; then
+            echo "::error::Missing MibivuUpdaterPublicKey in Assets/Info.plist."
+            exit 1
+          fi
+          ./Scripts/build-app.sh release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.version }}"
+          ZIP_FILE="dist/Mibivu-${VERSION}.zip"
+          SHA_FILE="dist/Mibivu-${VERSION}.zip.sha256"
+          SIG_FILE="dist/Mibivu-${VERSION}.zip.sig"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_FILE" "$SHA_FILE" "$SIG_FILE" --clobber
+          else
+            gh release create "$TAG" "$ZIP_FILE" "$SHA_FILE" "$SIG_FILE" \
+              --title "Mibivu ${VERSION}" \
+              --generate-notes
+          fi

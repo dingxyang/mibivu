@@ -45,6 +45,12 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         }
     }
 
+    func triggerRescan() {
+        refreshDiskCard()
+        guard !isBusy else { return }
+        startScan()
+    }
+
     func cancelTasks() {
         activeTask?.cancel()
         activeTask = nil
@@ -59,6 +65,10 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         pane.documentView = doc
         doc.translatesAutoresizingMaskIntoConstraints = false
         doc.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
+        let minDocHeight = doc.heightAnchor.constraint(greaterThanOrEqualTo: pane.contentView.heightAnchor)
+        let idealDocHeight = doc.heightAnchor.constraint(equalTo: pane.contentView.heightAnchor)
+        idealDocHeight.priority = NSLayoutConstraint.Priority(200)
+        NSLayoutConstraint.activate([minDocHeight, idealDocHeight])
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = MibivuTheme.accentBright
@@ -75,6 +85,8 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         configureButton(cleanButton, title: "一键清理", symbol: "trash", primary: true, action: #selector(handleClean))
         cleanButton.isEnabled = false
         let header = horizontal([ident, spacer(), scanButton, cleanButton], spacing: 8)
+        header.setHuggingPriority(.required, for: .vertical)
+        header.setContentHuggingPriority(.required, for: .vertical)
 
         progressBar.style = .bar
         progressBar.isIndeterminate = true
@@ -85,6 +97,8 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         configureInline(selectSafeButton, title: "仅选安全项", action: #selector(selectSafeOnly))
         configureInline(clearChecksButton, title: "全部取消", action: #selector(clearAllChecks))
         let statusRow = horizontal([progressBar, statusLabel, spacer(), selectSafeButton, clearChecksButton], spacing: 8)
+        statusRow.setHuggingPriority(.required, for: .vertical)
+        statusRow.setContentHuggingPriority(.required, for: .vertical)
 
         let statsRow = horizontal([totalCard, selectedCard, itemCountCard, availableCard], spacing: 11)
         statsRow.distribution = .fillEqually
@@ -96,43 +110,62 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             delegate: self,
             dataSource: self,
             columns: [
-                ("check", "", 26, false),
-                ("category", "清理分类", 170, true),
-                ("size", "体积", 82, false)
+                ("check", "", 24, false),
+                ("category", "清理分类", 156, true),
+                ("size", "体积", 74, false)
             ],
-            rowHeight: 42
+            rowHeight: 44
         )
+        categoryTable.usesAlternatingRowBackgroundColors = false
+        categoryTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size"))?.headerCell.alignment = .right
 
         configureDataTable(
             itemTable,
             delegate: self,
             dataSource: self,
             columns: [
-                ("check", "", 26, false),
+                ("check", "", 24, false),
                 ("name", "名称与路径", 220, true),
-                ("modified", "修改日期", 88, false),
-                ("size", "占用空间", 86, false),
-                ("action", "操作", 48, false)
+                ("modified", "修改日期", 92, false),
+                ("size", "占用空间", 88, false),
+                ("action", "操作", 52, false)
             ],
-            rowHeight: 38
+            rowHeight: 40
         )
+        itemTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size"))?.headerCell.alignment = .right
+        itemTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("action"))?.headerCell.alignment = .center
 
         let catHeader = horizontal([label("扫描分类", size: 14, weight: .semibold), spacer()], spacing: 6)
-        let catContent = stack([catHeader, makeScrollableTable(categoryTable, height: 390)], spacing: 8)
+        catHeader.setHuggingPriority(.required, for: .vertical)
+        catHeader.setContentHuggingPriority(.required, for: .vertical)
+        let catScroll = makeScrollableTable(categoryTable, minHeight: 360)
+        catScroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let catContent = stack([catHeader, catScroll], spacing: 8)
+        catContent.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(catContent)
         let catPanel = panelBox(catContent, inset: 10)
-        catPanel.widthAnchor.constraint(equalToConstant: 318).isActive = true
+        catPanel.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        catPanel.setContentHuggingPriority(.init(1), for: .vertical)
 
         let itemHeader = stack([detailTitle, detailSubtitle], spacing: 2)
-        let itemContent = stack([itemHeader, makeScrollableTable(itemTable, height: 374)], spacing: 8)
+        itemHeader.setHuggingPriority(.required, for: .vertical)
+        itemHeader.setContentHuggingPriority(.required, for: .vertical)
+        let itemScroll = makeScrollableTable(itemTable, minHeight: 340)
+        itemScroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let itemContent = stack([itemHeader, itemScroll], spacing: 8)
+        itemContent.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(itemContent)
         let itemPanel = panelBox(itemContent, inset: 10)
+        itemPanel.setContentHuggingPriority(.init(1), for: .vertical)
 
         let splitRow = horizontal([catPanel, itemPanel], spacing: 12)
-        splitRow.alignment = .top
-        itemPanel.widthAnchor.constraint(equalTo: splitRow.widthAnchor, constant: -330).isActive = true
+        splitRow.alignment = .height
+        splitRow.setHuggingPriority(.init(1), for: .vertical)
+        splitRow.setContentHuggingPriority(.init(1), for: .vertical)
+        itemPanel.widthAnchor.constraint(equalTo: splitRow.widthAnchor, constant: -352).isActive = true
 
         let note = label("提示：常规缓存与安装包将移入废纸篓以便随时恢复；「废纸篓」分类中的项目清理时将永久删除。", size: 11, color: .secondaryLabelColor)
+        note.setContentHuggingPriority(.required, for: .vertical)
 
         let workspace = stack([header, statusRow, statsRow, splitRow, note], spacing: 13)
         stretchHorizontally(workspace)
@@ -218,16 +251,16 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         updateSummary()
 
         let cleaner = self.cleaner
-        activeTask = Task {
-            let scanned = await Task.detached(priority: .userInitiated) {
-                await cleaner.scan { _, message in
-                    Task { @MainActor [weak self] in
-                        self?.statusLabel.stringValue = message
-                    }
-                }
-            }.value
+        let onProgress: @Sendable (CleanupCategory, String) -> Void = { [weak self] _, message in
+            Task { @MainActor in
+                guard let self, self.isBusy else { return }
+                self.statusLabel.stringValue = message
+            }
+        }
+        activeTask = Task { [weak self] in
+            let scanned = await cleaner.scan(progress: onProgress)
 
-            guard !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled else { return }
             self.categories = scanned
             if let firstNonEmpty = scanned.firstIndex(where: { !$0.items.isEmpty }) {
                 self.selectedCategoryIndex = firstNonEmpty
@@ -256,14 +289,20 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let totalBytes = selectedItems.reduce(0 as UInt64) { $0 &+ $1.sizeBytes }
         let permanentCount = selectedItems.filter(\.permanentDelete).count
 
+        let runningBrowsers = runningSelectedBrowsers(in: selectedItems)
         let alert = NSAlert()
-        alert.alertStyle = permanentCount > 0 ? .warning : .informational
+        alert.alertStyle = (permanentCount > 0 || !runningBrowsers.isEmpty) ? .warning : .informational
         alert.messageText = "确认清理选中的 \(selectedItems.count) 个项目？"
+        var infoText: String
         if permanentCount > 0 {
-            alert.informativeText = "预计释放 \(Format.diskSize(totalBytes))。其中 \(permanentCount) 项来自废纸篓将被永久删除，其余项目将移入废纸篓。"
+            infoText = "预计释放 \(Format.diskSize(totalBytes))。其中 \(permanentCount) 项来自废纸篓将被永久删除，其余项目将移入废纸篓。"
         } else {
-            alert.informativeText = "预计释放 \(Format.diskSize(totalBytes))。所有选中项目将安全移入废纸篓，需要时可在废纸篓中恢复。"
+            infoText = "预计释放 \(Format.diskSize(totalBytes))。所有选中项目将安全移入废纸篓，需要时可在废纸篓中恢复。"
         }
+        if !runningBrowsers.isEmpty {
+            infoText += "\n\n注意：检测到 \(runningBrowsers.joined(separator: "、")) 正在运行，建议先退出对应浏览器再清理缓存。"
+        }
+        alert.informativeText = infoText
         alert.addButton(withTitle: "开始清理").hasDestructiveAction = true
         alert.addButton(withTitle: "取消")
         guard let window else { return }
@@ -283,16 +322,16 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         updateSummary()
 
         let cleaner = self.cleaner
-        activeTask = Task {
-            let report = await Task.detached(priority: .userInitiated) {
-                await cleaner.clean(items: items) { current, total, item in
-                    Task { @MainActor [weak self] in
-                        self?.statusLabel.stringValue = "正在清理 (\(current)/\(total))：\(item.name)"
-                    }
-                }
-            }.value
+        let onProgress: @Sendable (Int, Int, CleanupItem) -> Void = { [weak self] current, total, item in
+            Task { @MainActor in
+                guard let self, self.isBusy else { return }
+                self.statusLabel.stringValue = "正在清理 (\(current)/\(total))：\(item.name)"
+            }
+        }
+        activeTask = Task { [weak self] in
+            let report = await cleaner.clean(items: items, progress: onProgress)
 
-            guard !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled else { return }
             let failedPaths = Set(report.failures.map(\.item.path))
             let cleanedPaths = Set(items.map(\.path)).subtracting(failedPaths)
 
@@ -316,6 +355,26 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             self.updateSummary()
             self.onDiskChanged?()
         }
+    }
+
+    private func runningSelectedBrowsers(in items: [CleanupItem]) -> [String] {
+        let browserMap: [String: (bundleID: String, title: String)] = [
+            "Google Chrome 缓存": ("com.google.Chrome", "Google Chrome"),
+            "Google Chrome Canary 缓存": ("com.google.Chrome.canary", "Chrome Canary"),
+            "Microsoft Edge 缓存": ("com.microsoft.edgemac", "Microsoft Edge"),
+            "Arc 浏览器缓存": ("company.thebrowser.Browser", "Arc"),
+            "Brave 浏览器缓存": ("com.brave.Browser", "Brave"),
+            "Firefox 缓存": ("org.mozilla.firefox", "Firefox"),
+            "Safari 缓存": ("com.apple.Safari", "Safari")
+        ]
+        let runningIDs = Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.compactMap(\.bundleIdentifier))
+        var activeNames: [String] = []
+        for item in items where item.category == .browserCaches {
+            if let entry = browserMap[item.name], runningIDs.contains(entry.bundleID), !activeNames.contains(entry.title) {
+                activeNames.append(entry.title)
+            }
+        }
+        return activeNames
     }
 
     @objc private func selectSafeOnly() {
@@ -409,7 +468,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                     cb.allowsMixedState = true
                     cb.state = .mixed
                 }
-                return cb
+                return centeredCell(cb, centerX: true)
             case "category":
                 let icon = NSImageView(image: NSImage(systemSymbolName: cat.category.symbolName, accessibilityDescription: nil) ?? NSImage())
                 icon.contentTintColor = cat.category.safety == .safe ? MibivuTheme.accentBright : MibivuTheme.warning
@@ -422,7 +481,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             default:
                 let field = label(Format.diskSize(cat.totalBytes), size: 11, weight: .medium, monospaced: true)
                 field.alignment = .right
-                return field
+                return centeredCell(field, trailing: true)
             }
         }
 
@@ -434,7 +493,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             cb.controlSize = .small
             cb.state = item.isSelected ? .on : .off
             cb.isEnabled = !isBusy
-            return cb
+            return centeredCell(cb, centerX: true)
         case "name":
             let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: item.path))
             icon.imageScaling = .scaleProportionallyUpOrDown
@@ -448,16 +507,16 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             cell.toolTip = item.path
             return cell
         case "modified":
-            return label(Format.shortDate(item.modifiedDate), size: 11, color: .secondaryLabelColor, monospaced: true)
+            return centeredCell(label(Format.shortDate(item.modifiedDate), size: 11, color: .secondaryLabelColor, monospaced: true))
         case "size":
             let field = label(Format.diskSize(item.sizeBytes), size: 11, weight: .medium, monospaced: true)
             field.alignment = .right
-            return field
+            return centeredCell(field, trailing: true)
         default:
             let btn = makeInlineButton("", symbol: "folder", target: self, action: #selector(revealItem(_:)))
             btn.tag = row
             btn.toolTip = "在访达中显示"
-            return btn
+            return centeredCell(btn, centerX: true)
         }
     }
 }

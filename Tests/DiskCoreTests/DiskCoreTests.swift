@@ -171,4 +171,64 @@ struct DiskCoreTests {
         }
         #expect(abs(totalArea - width * height) < width * height * 0.02)
     }
+
+    @Test("Hard-linked files are deduplicated in FileSizeScanner and SpaceScanner")
+    func hardlinkedFilesCountPhysicalBytesOnce() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let original = root.appendingPathComponent("original.bin")
+        let hardlink = root.appendingPathComponent("hardlink.bin")
+        try writeBytes(65_536, to: original)
+        try FileManager.default.linkItem(at: original, to: hardlink)
+
+        let singleSize = FileSizeScanner.measure(url: original).bytes
+        let folderMeasurement = FileSizeScanner.measure(url: root)
+        #expect(folderMeasurement.itemCount == 2)
+        #expect(folderMeasurement.bytes == singleSize)
+
+        let tree = await SpaceScanner().scan(rootURL: root)
+        #expect(tree.fileCount == 2)
+        #expect(tree.sizeBytes == singleSize)
+    }
+
+    @Test("AppManager excludes Library items belonging to a more specific installed peer Bundle ID")
+    func appManagerExcludesMoreSpecificInstalledPeerBundleIDs() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+
+        func createMockApp(folderName: String, displayName: String, bundleID: String) throws {
+            let contents = appsDir.appendingPathComponent(folderName, isDirectory: true).appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "CFBundleDisplayName": displayName,
+                "CFBundleIdentifier": bundleID,
+                "CFBundleShortVersionString": "1.0.0"
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: contents.appendingPathComponent("Info.plist"))
+            try writeBytes(16_384, to: contents.appendingPathComponent("MacOS/Bin"))
+        }
+
+        try createMockApp(folderName: "Studio.app", displayName: "Studio", bundleID: "com.example.studio")
+        try createMockApp(folderName: "StudioCE.app", displayName: "Studio CE", bundleID: "com.example.studio.ce")
+
+        try writeBytes(8_192, to: fakeHome.appendingPathComponent("Library/Preferences/com.example.studio.plist"))
+        try writeBytes(8_192, to: fakeHome.appendingPathComponent("Library/Preferences/com.example.studio.helper.plist"))
+        try writeBytes(8_192, to: fakeHome.appendingPathComponent("Library/Preferences/com.example.studio.ce.plist"))
+        try writeBytes(16_384, to: fakeHome.appendingPathComponent("Library/Caches/com.example.studio.ce/cache.dat"))
+
+        let apps = await AppManager().scanInstalledApps(applicationDirs: [appsDir], homeDirectory: fakeHome)
+        let baseApp = try #require(apps.first { $0.bundleIdentifier == "com.example.studio" })
+        let ceApp = try #require(apps.first { $0.bundleIdentifier == "com.example.studio.ce" })
+
+        let baseRelatedNames = Set(baseApp.relatedFiles.map(\.name))
+        let ceRelatedNames = Set(ceApp.relatedFiles.map(\.name))
+
+        #expect(baseRelatedNames == ["com.example.studio.plist", "com.example.studio.helper.plist"])
+        #expect(ceRelatedNames == ["com.example.studio.ce.plist", "com.example.studio.ce"])
+    }
 }

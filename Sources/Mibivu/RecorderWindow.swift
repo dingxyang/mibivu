@@ -1,4 +1,5 @@
 import AppKit
+import AppUpdater
 import DiskCore
 import RecorderCore
 
@@ -10,6 +11,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         case appManager = 2
         case spaceLens = 3
         case agentInspector = 4
+        case developerTools = 5
 
         var title: String {
             switch self {
@@ -18,6 +20,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             case .appManager: "软件管理"
             case .spaceLens: "空间透视"
             case .agentInspector: "AI Agent 检查"
+            case .developerTools: "本地开发工具"
             }
         }
 
@@ -28,6 +31,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             case .appManager: "square.grid.2x2"
             case .spaceLens: "square.grid.3x3.topleft.filled"
             case .agentInspector: "sparkles.rectangle.stack"
+            case .developerTools: "hammer"
             }
         }
 
@@ -37,7 +41,8 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             case .diskCleaner: "所有常规缓存与大文件默认安全移至废纸篓；仅废纸篓内项目清理时永久删除。"
             case .appManager: "自动关联 ~/Library 下的缓存、配置、容器与日志，彻底清理应用残留。"
             case .spaceLens: "单击矩形色块下钻子目录，双击或右键可在访达中定位或移至废纸篓。"
-            case .agentInspector: "只读巡检 Claude Code / Desktop 的配置、MCP、缓存、进程与安全基线，清理项默认安全移至废纸篓。"
+            case .developerTools: "查看本机工具链、版本管理器及其安装位置。"
+            case .agentInspector: "只读巡检 Claude、Codex、AGY 与 Gemini 的配置、MCP、缓存、进程与安全基线，清理项默认安全移至废纸篓。"
             }
         }
     }
@@ -57,8 +62,10 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private let diskCleanerView = DiskCleanerView()
     private let appManagerView = AppManagerView()
     private let spaceLensView = SpaceLensView()
+    private let developerToolsView = DeveloperToolsView()
     private let agentInspectorView = AgentInspectorView()
     private var historySheet: HistorySheet?
+    private var updateSheet: UpdateSheet?
     private let chart = TimelineView()
     private let search = NSSearchField()
     private let filterControl = NSSegmentedControl(labels: ["全部", "仅已选"], trackingMode: .selectOne, target: nil, action: nil)
@@ -71,6 +78,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private let subtitle = label("可附加到当前进程，也可勾选多个应用同屏对比。", size: 12, color: .secondaryLabelColor)
     private let targetIcon = NSImageView()
     private let captureButton = NSButton(title: "开始录制", target: nil, action: nil)
+    private let updateButton = NSButton(title: "发现新版本…", target: nil, action: nil)
     private let historyButton = NSButton(title: "录制历史…", target: nil, action: nil)
     private let openButton = NSButton(title: "打开 .app 并录制…", target: nil, action: nil)
     private let markerButton = NSButton(title: "标记阶段", target: nil, action: nil)
@@ -132,10 +140,76 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         diskCleanerView.cancelTasks()
         appManagerView.cancelTasks()
         spaceLensView.cancelTasks()
+        developerToolsView.cancel()
         agentInspectorView.cancelTasks()
     }
     var needsHistoryFlush: Bool { recorder.needsHistoryFlush }
     func finishForTermination() async -> Bool { await recorder.finishForTermination() }
+
+    func checkForUpdatesInBackground() {
+        ensureUpdateSheet().checkInBackgroundIfNeeded()
+    }
+
+    func showUpdates(forceCheck: Bool = true) {
+        guard let window else { return }
+        ensureUpdateSheet().present(in: window, forceCheck: forceCheck)
+    }
+
+    private func ensureUpdateSheet() -> UpdateSheet {
+        if let updateSheet { return updateSheet }
+        let sheet = UpdateSheet { [weak self] available in
+            guard let self else { return }
+            if let available {
+                self.updateButton.title = "更新到 v\(available.version)…"
+                self.updateButton.isHidden = false
+            } else {
+                self.updateButton.isHidden = true
+            }
+        }
+        updateSheet = sheet
+        return sheet
+    }
+
+    @objc private func showUpdateSheet() {
+        showUpdates(forceCheck: false)
+    }
+
+    func selectModule(at index: Int) {
+        guard let module = Module(rawValue: index) else { return }
+        switchModule(module)
+    }
+
+    func refreshActiveModule() {
+        switch activeModule {
+        case .recorder:
+            recorder.refreshApplications()
+        case .diskCleaner:
+            refreshSidebarDiskInfo()
+            diskCleanerView.triggerRescan()
+        case .appManager:
+            refreshSidebarDiskInfo()
+            appManagerView.triggerRescan()
+        case .spaceLens:
+            refreshSidebarDiskInfo()
+            spaceLensView.triggerRescan()
+        case .agentInspector:
+            refreshSidebarDiskInfo()
+            agentInspectorView.refreshInspection()
+        case .developerTools:
+            developerToolsView.rescan()
+        }
+    }
+
+    func focusSearchField() {
+        switch activeModule {
+        case .recorder:
+            window?.makeFirstResponder(search)
+        case .appManager:
+            appManagerView.focusSearch()
+        case .diskCleaner, .spaceLens, .agentInspector, .developerTools:
+            break
+        }
+    }
 
     private func makeContent() -> NSView {
         let root = NSView()
@@ -258,7 +332,13 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         stretchHorizontally(diskStack)
         diskSidebarSection = diskStack
 
-        let content = stack([brand, navStack, navDivider, recorderSidebarSection, diskSidebarSection], spacing: 11)
+        makeButton(updateButton, action: #selector(showUpdateSheet))
+        updateButton.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+        updateButton.imagePosition = .imageLeading
+        updateButton.bezelColor = MibivuTheme.accent
+        updateButton.isHidden = true
+
+        let content = stack([brand, navStack, navDivider, recorderSidebarSection, diskSidebarSection, updateButton], spacing: 11)
         content.detachesHiddenViews = true
         stretchHorizontally(content)
         panel.pin(content, inset: 16)
@@ -268,7 +348,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private func makeWorkspaceContainer() -> NSView {
         let container = NSView()
         recorderWorkspaceView = makeWorkspace()
-        for view in [recorderWorkspaceView!, diskCleanerView, appManagerView, spaceLensView, agentInspectorView] {
+        for view in [recorderWorkspaceView!, diskCleanerView, appManagerView, spaceLensView, agentInspectorView, developerToolsView] {
             container.pin(view, inset: 0)
         }
         return container
@@ -287,6 +367,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         diskCleanerView.isHidden = module != .diskCleaner
         appManagerView.isHidden = module != .appManager
         spaceLensView.isHidden = module != .spaceLens
+        developerToolsView.isHidden = module != .developerTools
         agentInspectorView.isHidden = module != .agentInspector
 
         switch module {
@@ -304,6 +385,8 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         case .agentInspector:
             refreshSidebarDiskInfo()
             agentInspectorView.activateIfNeeded()
+        case .developerTools:
+            developerToolsView.activateIfNeeded()
         }
     }
 

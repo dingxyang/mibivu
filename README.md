@@ -1,6 +1,6 @@
 # Mibivu
 
-面向 macOS 的轻量级系统性能录制与磁盘管理工具，纯原生 Swift + AppKit 构建，零第三方依赖。集成了**多应用性能录制对比**、**磁盘清理**、**软件管理**与**空间透视**四大模块。
+面向 macOS 的轻量级系统性能录制与磁盘管理工具，纯原生 Swift + AppKit 构建，零第三方依赖。集成了**多应用性能录制对比**、**磁盘清理**、**软件管理**、**空间透视**、**AI Agent 检查**与**本地开发工具**模块。
 
 ## 功能特性
 
@@ -8,7 +8,10 @@
 - **磁盘清理**：分类扫描用户应用缓存、应用日志与崩溃报告、主流浏览器缓存、开发者与构建缓存（Xcode/SwiftPM/Homebrew/npm 等）、废纸篓以及下载目录安装包/大文件，支持按类/按项勾选与访达定位，默认安全移至废纸篓。
 - **软件管理**：扫描 `/Applications` 与 `~/Applications` 中的已安装应用，自动关联 `~/Library` 下的应用支持、缓存、偏好设置、沙盒容器、日志等目录，支持一键清理缓存与彻底卸载（移至废纸篓）。
 - **空间透视**：基于并发目录扫描与 Squarified Treemap（矩形树图）可视化磁盘空间占用，支持快速切换主目录/应用程序/资源库/下载或自定义目录、逐层下钻、面包屑导航、悬停详情与一键移至废纸篓。
+- **AI Agent 检查**：全方位巡检本机 Claude、Codex、AGY（Antigravity）与 Gemini 的环境与配置健康（JSON/TOML 语法、MCP Server、Hooks、Skills、指令文件体积）、日志与缓存空间清理、运行进程与驻留子进程监控，以及明文 API Key 脱敏检测与高危自动放行规则审计。
+- **本地开发工具**：从侧栏或按 ⌘6 查看 mise、nvm、Node.js、npm、Go、Rust、Cargo、rustup 和 Python 的版本与安装路径。列表包含应用 PATH、常见安装目录及 mise、nvm 管理的多个本地版本，可按 ⌘R 重新扫描。
 - **本地历史与只读无侵入**：性能录制自动保存至本机历史随时回看；所有清理与卸载操作均内置受保护路径校验，常规删除默认移至废纸篓以便恢复。
+- **GitHub 自动更新**：启动时按 24 小时间隔静默检查 GitHub Releases 最新版本，也可通过菜单栏 **「Mibivu → 检查更新…」** 手动触发；下载后自动校验 SHA-256、Ed25519 签名与 Bundle ID，并无缝替换当前 `.app` 后重启。
 
 ## 使用方法
 
@@ -56,6 +59,30 @@ swift test
 - **仅构建到 `dist/Mibivu.app`**：`./Scripts/build-app.sh`
 - **通用二进制（Apple Silicon + Intel）**：`MIBIVU_UNIVERSAL=1 ./Scripts/build-app.sh`（同样适用于 `./release.sh`）
 - **生成压缩包与 SHA-256 校验文件**：`MIBIVU_VERSION=0.2.0 MIBIVU_ARCHIVE=1 ./Scripts/build-app.sh`（同样适用于 `./release.sh`）
+
+## 通过 GitHub Releases 发布更新
+
+仓库内置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，支持自动测试、通用二进制打包、**Ed25519 更新签名**与 GitHub Release 发布。
+
+### 首次配置更新签名密钥
+
+1. 本地生成 Ed25519 公私钥对：
+   ```sh
+   ./Scripts/update-sign.swift keygen
+   ```
+2. 将输出的 **Public Key** 填入 [`Assets/Info.plist`](Assets/Info.plist) 中的 `MibivuUpdaterPublicKey` 字段并提交。
+3. 将输出的 **Private Key** 保存到 GitHub 仓库的 **Settings → Secrets and variables → Actions → New repository secret**，名称为 `MIBIVU_UPDATER_PRIVATE_KEY`（请妥善备份私钥，切勿提交到仓库）。
+
+### 触发发布
+
+1. **推送版本标签（推荐）**：
+   ```sh
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+2. **手动触发**：在 GitHub 仓库的 **Actions → Release → Run workflow** 中输入版本号（如 `0.2.0`）。
+
+工作流会自动上传 `Mibivu-<version>.zip`、`Mibivu-<version>.zip.sha256` 与 `Mibivu-<version>.zip.sig`，客户端下载后会强制校验 SHA-256 与 Ed25519 签名，通过后自动替换并重启。
 
 图标来源与命名记录见 [设计记录](Assets/DESIGN.md)。
 

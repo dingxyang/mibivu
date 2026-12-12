@@ -10,9 +10,11 @@ let package = Package(
         .target(name: "RecorderCore", dependencies: ["DarwinSampling"]),
         .target(name: "DiskCore"),
         .target(name: "AgentInspectorCore", dependencies: ["DarwinSampling", "DiskCore"]),
-        .executableTarget(name: "Mibivu", dependencies: ["RecorderCore", "DiskCore", "AgentInspectorCore"]),
+        .target(name: "AppUpdater"),
+        .executableTarget(name: "Mibivu", dependencies: ["RecorderCore", "DiskCore", "AgentInspectorCore", "AppUpdater"]),
         .testTarget(name: "RecorderCoreTests", dependencies: ["RecorderCore"]),
         .testTarget(name: "DiskCoreTests", dependencies: ["DiskCore"]),
-        .testTarget(name: "AgentInspectorCoreTests", dependencies: ["AgentInspectorCore"])
+        .testTarget(name: "AgentInspectorCoreTests", dependencies: ["AgentInspectorCore"]),
+        .testTarget(name: "AppUpdaterTests", dependencies: ["AppUpdater"])
     ]
 )

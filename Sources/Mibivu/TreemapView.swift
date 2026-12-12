@@ -7,12 +7,16 @@ final class TreemapView: NSView {
         didSet {
             hoveredIndex = nil
             recomputeTiles()
+            syncTooltip()
             needsDisplay = true
         }
     }
 
     var isScanning: Bool = false {
-        didSet { needsDisplay = true }
+        didSet {
+            syncTooltip()
+            needsDisplay = true
+        }
     }
 
     var onDrillDown: ((SpaceNode) -> Void)?
@@ -24,6 +28,16 @@ final class TreemapView: NSView {
     private var mouseLocation: CGPoint = .zero
     private var tracking: NSTrackingArea?
     private var contextMenuNode: SpaceNode?
+    private let tooltipView = TreemapTooltipView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        tooltipView.isHidden = true
+        addSubview(tooltipView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     private static let tilePalette: [NSColor] = [
         NSColor(srgbRed: 0.14, green: 0.52, blue: 0.46, alpha: 1), // teal
@@ -97,15 +111,19 @@ final class TreemapView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         mouseLocation = point
         let next = tileIndex(at: point)
-        if next != hoveredIndex || next != nil {
+        if next != hoveredIndex {
             hoveredIndex = next
             needsDisplay = true
+            syncTooltip(redrawContent: true)
+        } else if next != nil {
+            positionTooltip()
         }
     }
 
     override func mouseExited(with event: NSEvent) {
         if hoveredIndex != nil {
             hoveredIndex = nil
+            syncTooltip()
             needsDisplay = true
         }
     }
@@ -237,15 +255,51 @@ final class TreemapView: NSView {
                 NSGraphicsContext.restoreGraphicsState()
             }
         }
-
-        if let hoveredIndex, tiles.indices.contains(hoveredIndex) {
-            drawTooltip(for: tiles[hoveredIndex])
-        }
     }
 
-    private func drawTooltip(for tile: TreemapTile) {
+    private func syncTooltip(redrawContent: Bool = false) {
+        guard !isScanning, let hoveredIndex, tiles.indices.contains(hoveredIndex) else {
+            tooltipView.isHidden = true
+            return
+        }
+        let tile = tiles[hoveredIndex]
         let total = max(1, currentNode?.sizeBytes ?? tile.node.sizeBytes)
-        let ratio = Double(tile.node.sizeBytes) / Double(total)
+        if redrawContent || tooltipView.tile != tile || tooltipView.totalBytes != total {
+            tooltipView.configure(tile: tile, totalBytes: total)
+        }
+        tooltipView.isHidden = false
+        positionTooltip()
+    }
+
+    private func positionTooltip() {
+        let size = tooltipView.preferredSize
+        var tx = mouseLocation.x + 14
+        var ty = mouseLocation.y + 14
+        if tx + size.width > bounds.maxX - 8 { tx = mouseLocation.x - size.width - 14 }
+        if ty + size.height > bounds.maxY - 8 { ty = mouseLocation.y - size.height - 14 }
+        tx = max(8, tx)
+        ty = max(8, ty)
+        tooltipView.frame = CGRect(origin: CGPoint(x: tx, y: ty), size: size)
+    }
+}
+
+@MainActor
+private final class TreemapTooltipView: NSView {
+    private(set) var tile: TreemapTile?
+    private(set) var totalBytes: UInt64 = 1
+    private(set) var preferredSize: CGSize = CGSize(width: 220, height: 62)
+
+    private var s1 = NSAttributedString()
+    private var s2 = NSAttributedString()
+    private var s3 = NSAttributedString()
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func configure(tile: TreemapTile, totalBytes: UInt64) {
+        self.tile = tile
+        self.totalBytes = max(1, totalBytes)
+        let ratio = Double(tile.node.sizeBytes) / Double(self.totalBytes)
 
         let line1 = tile.node.name
         let line2 = "\(Format.diskSize(tile.node.sizeBytes))  ·  占比 \(Format.percent(ratio))  ·  \(tile.node.fileCount) 个文件"
@@ -271,21 +325,17 @@ final class TreemapView: NSView {
             .foregroundColor: NSColor(srgbRed: 0.56, green: 0.65, blue: 0.72, alpha: 1)
         ]
 
-        let s1 = NSAttributedString(string: line1, attributes: titleAttrs)
-        let s2 = NSAttributedString(string: line2, attributes: metaAttrs)
-        let s3 = NSAttributedString(string: line3, attributes: hintAttrs)
+        s1 = NSAttributedString(string: line1, attributes: titleAttrs)
+        s2 = NSAttributedString(string: line2, attributes: metaAttrs)
+        s3 = NSAttributedString(string: line3, attributes: hintAttrs)
 
         let boxW = min(320, max(s1.size().width, max(s2.size().width, s3.size().width)) + 20)
-        let boxH: CGFloat = 62
+        preferredSize = CGSize(width: boxW, height: 62)
+        needsDisplay = true
+    }
 
-        var tx = mouseLocation.x + 14
-        var ty = mouseLocation.y + 14
-        if tx + boxW > bounds.maxX - 8 { tx = mouseLocation.x - boxW - 14 }
-        if ty + boxH > bounds.maxY - 8 { ty = mouseLocation.y - boxH - 14 }
-        tx = max(8, tx)
-        ty = max(8, ty)
-
-        let boxRect = CGRect(x: tx, y: ty, width: boxW, height: boxH)
+    override func draw(_ dirtyRect: NSRect) {
+        let boxRect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: boxRect, xRadius: 8, yRadius: 8)
         NSColor(srgbRed: 0.06, green: 0.08, blue: 0.11, alpha: 0.94).setFill()
         path.fill()
@@ -293,8 +343,8 @@ final class TreemapView: NSView {
         path.lineWidth = 1
         path.stroke()
 
-        s1.draw(in: CGRect(x: tx + 10, y: ty + 7, width: boxW - 20, height: 16))
-        s2.draw(in: CGRect(x: tx + 10, y: ty + 25, width: boxW - 20, height: 15))
-        s3.draw(in: CGRect(x: tx + 10, y: ty + 42, width: boxW - 20, height: 14))
+        s1.draw(in: CGRect(x: 10, y: 7, width: bounds.width - 20, height: 16))
+        s2.draw(in: CGRect(x: 10, y: 25, width: bounds.width - 20, height: 15))
+        s3.draw(in: CGRect(x: 10, y: 42, width: bounds.width - 20, height: 14))
     }
 }
