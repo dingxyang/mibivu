@@ -3,6 +3,7 @@ import AppUpdater
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var portMenu: PortMenu?
     private var recorder: RecorderWindow?
     private var waitingForHistory = false
     private let updatePreferences = UpdatePreferences()
@@ -12,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMainMenu()
         let window = RecorderWindow()
         recorder = window
+        portMenu = PortMenu { [weak self] in self?.openRecorder() }
         window.showWindow(nil)
         window.window?.makeKeyAndOrderFront(nil)
         Task {
@@ -125,7 +127,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recorder?.focusSearchField()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    private func openRecorder() {
+        recorder?.showWindow(nil)
+        recorder?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openRecorder()
+        return false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if waitingForHistory { return .terminateLater }
         guard let recorder, recorder.needsHistoryFlush else { return .terminateNow }
