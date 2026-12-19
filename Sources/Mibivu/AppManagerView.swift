@@ -80,15 +80,6 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     }
 
     private func buildUI() {
-        let pane = NSScrollView()
-        pane.drawsBackground = false
-        pane.hasVerticalScroller = true
-        pane.autohidesScrollers = true
-        let doc = ScrollDocumentView()
-        pane.documentView = doc
-        doc.translatesAutoresizingMaskIntoConstraints = false
-        doc.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
-
         let icon = NSImageView(image: NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = MibivuTheme.accentBright
         icon.symbolConfiguration = .init(pointSize: 28, weight: .semibold)
@@ -140,19 +131,31 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             delegate: self,
             dataSource: self,
             columns: [
-                ("app", "应用", 190, true),
+                ("app", "应用", 160, true),
+                ("bundleID", "Bundle ID", 190, true),
+                ("status", "状态", 66, false),
                 ("version", "版本", 68, false),
                 ("bundle", "应用本体", 78, false),
                 ("related", "关联数据", 78, false),
                 ("total", "总占用", 82, false)
             ],
-            rowHeight: 40
+            rowHeight: 30
         )
+        appTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("status"))?.headerCell.alignment = .center
+        appTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("bundle"))?.headerCell.alignment = .right
+        appTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("related"))?.headerCell.alignment = .right
+        appTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("total"))?.headerCell.alignment = .right
 
         let appListHeader = horizontal([label("已安装应用列表", size: 14, weight: .semibold), spacer()], spacing: 6)
-        let appListContent = stack([appListHeader, makeScrollableTable(appTable, height: 260)], spacing: 8)
+        appListHeader.setHuggingPriority(.init(700), for: .vertical)
+        appListHeader.setContentHuggingPriority(.required, for: .vertical)
+        let appScroll = makeScrollableTable(appTable, minHeight: 180)
+        appScroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let appListContent = stack([appListHeader, appScroll], spacing: 8)
+        appListContent.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(appListContent)
         let appListPanel = panelBox(appListContent, inset: 10)
+        appListPanel.setContentHuggingPriority(.init(1), for: .vertical)
 
         // Bottom inspector panel
         inspectorIcon.imageScaling = .scaleProportionallyUpOrDown
@@ -202,26 +205,46 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             columns: [
                 ("check", "", 26, false),
                 ("kind", "类型", 84, false),
-                ("name", "关联文件与路径", 260, true),
+                ("name", "名称", 160, true),
+                ("path", "路径", 240, true),
                 ("size", "体积", 82, false),
                 ("action", "操作", 48, false)
             ],
-            rowHeight: 34
+            rowHeight: 30
         )
+        relatedTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("kind"))?.headerCell.alignment = .center
+        relatedTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size"))?.headerCell.alignment = .right
+        relatedTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("action"))?.headerCell.alignment = .center
 
+        inspectorHeader.setHuggingPriority(.init(700), for: .vertical)
+        inspectorHeader.setContentHuggingPriority(.required, for: .vertical)
+        relatedSummary.setContentHuggingPriority(.required, for: .vertical)
+        let relatedScroll = makeScrollableTable(relatedTable, minHeight: 140)
+        relatedScroll.setContentHuggingPriority(.init(1), for: .vertical)
         let inspectorContent = stack([
             inspectorHeader,
             relatedSummary,
-            makeScrollableTable(relatedTable, height: 168)
+            relatedScroll
         ], spacing: 8)
+        inspectorContent.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(inspectorContent)
         let inspectorPanel = panelBox(inspectorContent, inset: 10)
+        inspectorPanel.setContentHuggingPriority(.init(1), for: .vertical)
+
+        header.setHuggingPriority(.init(700), for: .vertical)
+        header.setContentHuggingPriority(.required, for: .vertical)
+        toolbar.setHuggingPriority(.init(700), for: .vertical)
+        toolbar.setContentHuggingPriority(.required, for: .vertical)
+        statsRow.setHuggingPriority(.init(700), for: .vertical)
+        statsRow.setContentHuggingPriority(.required, for: .vertical)
 
         let workspace = stack([header, toolbar, statsRow, appListPanel, inspectorPanel], spacing: 13)
         stretchHorizontally(workspace)
-        doc.pin(workspace, inset: 21)
+        pin(workspace, inset: 21)
 
-        pin(pane, inset: 0)
+        let ratio = appScroll.heightAnchor.constraint(equalTo: relatedScroll.heightAnchor, multiplier: 1.45)
+        ratio.priority = .init(250)
+        ratio.isActive = true
     }
 
     @objc private func handleScan() {
@@ -493,33 +516,40 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             case "app":
                 let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: app.bundlePath))
                 icon.imageScaling = .scaleProportionallyUpOrDown
-                icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
-                icon.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
+                icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
                 let name = label(app.name, size: 12, weight: .medium)
                 name.lineBreakMode = .byTruncatingTail
-                let sub = label(app.bundleIdentifier.isEmpty ? app.bundlePath : app.bundleIdentifier, size: 10, color: .secondaryLabelColor)
-                sub.lineBreakMode = .byTruncatingTail
-                var views: [NSView] = [icon, stack([name, sub], spacing: 1), spacer()]
-                if app.isRunning {
-                    views.append(makeBadge("运行中", color: MibivuTheme.accentBright))
-                }
-                return horizontal(views, spacing: 7)
+                name.toolTip = app.name
+                name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                return horizontal([icon, name], spacing: 7)
+            case "bundleID":
+                let text = app.bundleIdentifier.isEmpty ? app.bundlePath : app.bundleIdentifier
+                let field = label(text, size: 11, color: .secondaryLabelColor)
+                field.lineBreakMode = .byTruncatingMiddle
+                field.toolTip = app.bundlePath
+                field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                return centeredCell(field)
+            case "status":
+                guard app.isRunning else { return NSView() }
+                return centeredCell(makeBadge("运行中", color: MibivuTheme.accentBright), centerX: true)
             case "version":
                 let field = label(app.version, size: 11, color: .secondaryLabelColor, monospaced: true)
                 field.lineBreakMode = .byTruncatingTail
-                return field
+                field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                return centeredCell(field)
             case "bundle":
                 let field = label(Format.diskSize(app.bundleSizeBytes), size: 11, monospaced: true)
                 field.alignment = .right
-                return field
+                return centeredCell(field, trailing: true)
             case "related":
                 let field = label(Format.diskSize(app.relatedSizeBytes), size: 11, color: app.relatedSizeBytes > 0 ? .labelColor : .tertiaryLabelColor, monospaced: true)
                 field.alignment = .right
-                return field
+                return centeredCell(field, trailing: true)
             default:
                 let field = label(Format.diskSize(app.totalSizeBytes), size: 11, weight: .semibold, monospaced: true)
                 field.alignment = .right
-                return field
+                return centeredCell(field, trailing: true)
             }
         }
 
@@ -530,27 +560,31 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             cb.tag = row
             cb.controlSize = .small
             cb.state = file.isSelected ? .on : .off
-            return cb
+            return centeredCell(cb, centerX: true)
         case "kind":
             let color: NSColor = file.kind.isCacheLike ? MibivuTheme.accentBright : .secondaryLabelColor
-            return makeBadge(file.kind.label, color: color)
+            return centeredCell(makeBadge(file.kind.label, color: color), centerX: true)
         case "name":
             let name = label(file.name, size: 11, weight: .medium)
             name.lineBreakMode = .byTruncatingTail
-            let path = label(file.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"), size: 10, color: .secondaryLabelColor)
+            name.toolTip = file.name
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centeredCell(name)
+        case "path":
+            let path = label(file.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"), size: 11, color: .secondaryLabelColor)
             path.lineBreakMode = .byTruncatingMiddle
-            let view = stack([name, path], spacing: 1)
-            view.toolTip = file.path
-            return view
+            path.toolTip = file.path
+            path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centeredCell(path)
         case "size":
             let field = label(Format.diskSize(file.sizeBytes), size: 11, weight: .medium, monospaced: true)
             field.alignment = .right
-            return field
+            return centeredCell(field, trailing: true)
         default:
             let btn = makeInlineButton("", symbol: "folder", target: self, action: #selector(revealRelatedFile(_:)))
             btn.tag = row
             btn.toolTip = "在访达中显示"
-            return btn
+            return centeredCell(btn, centerX: true)
         }
     }
 }

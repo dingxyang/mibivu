@@ -122,6 +122,7 @@ func makeInlineButton(_ title: String, symbol: String? = nil, target: AnyObject,
 func makeScrollableTable(_ table: NSTableView, height: CGFloat? = nil, minHeight: CGFloat? = nil) -> NSScrollView {
     let scroll = NSScrollView()
     scroll.hasVerticalScroller = true
+    scroll.hasHorizontalScroller = true
     scroll.autohidesScrollers = true
     scroll.borderType = .noBorder
     scroll.documentView = table
@@ -155,6 +156,20 @@ func centeredCell(_ child: NSView, trailing: Bool = false, centerX: Bool = false
 }
 
 @MainActor
+final class PopulatedAlternatingRowView: NSTableRowView {
+    var isAlternateRow = false
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard isAlternateRow, !isSelected else { return }
+        let colors = NSColor.alternatingContentBackgroundColors
+        let fill = colors.count > 1 ? colors[1] : NSColor.labelColor.withAlphaComponent(0.035)
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
+}
+
+@MainActor
 func configureDataTable(
     _ table: NSTableView,
     delegate: NSTableViewDelegate,
@@ -167,6 +182,7 @@ func configureDataTable(
     table.rowHeight = rowHeight
     table.usesAlternatingRowBackgroundColors = true
     table.style = .inset
+    table.intercellSpacing = NSSize(width: 8, height: 0)
     table.allowsColumnReordering = false
     table.allowsColumnSelection = false
     table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -174,7 +190,7 @@ func configureDataTable(
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(col.id))
         column.title = col.title
         column.width = col.width
-        column.minWidth = col.flex ? 110 : min(col.width, 60)
+        column.minWidth = col.flex ? 88 : min(col.width, 60)
         column.resizingMask = col.flex ? [.autoresizingMask, .userResizingMask] : [.userResizingMask]
         table.addTableColumn(column)
     }

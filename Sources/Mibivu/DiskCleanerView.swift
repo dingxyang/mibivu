@@ -81,14 +81,15 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let title = label("磁盘清理", size: MibivuTheme.pageTitleSize, weight: .semibold)
         let subtitle = label("扫描应用缓存、日志、浏览器缓存、构建产物与废纸篓，安全释放磁盘空间。", size: 12, color: .secondaryLabelColor)
         subtitle.lineBreakMode = .byTruncatingTail
+        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let ident = horizontal([icon, stack([title, subtitle], spacing: 4)], spacing: 11)
 
         configureButton(scanButton, title: "开始扫描", symbol: "magnifyingglass", primary: false, action: #selector(handleScan))
         configureButton(cleanButton, title: "一键清理", symbol: "trash", primary: true, action: #selector(handleClean))
         cleanButton.isEnabled = false
         let header = horizontal([ident, spacer(), scanButton, cleanButton], spacing: 8)
-        header.setHuggingPriority(.required, for: .vertical)
-        header.setContentHuggingPriority(.required, for: .vertical)
+        header.setHuggingPriority(.init(700), for: .vertical)
+        header.setContentHuggingPriority(.init(700), for: .vertical)
 
         progressBar.style = .bar
         progressBar.isIndeterminate = true
@@ -99,8 +100,8 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         configureInline(selectSafeButton, title: "仅选安全项", action: #selector(selectSafeOnly))
         configureInline(clearChecksButton, title: "全部取消", action: #selector(clearAllChecks))
         let statusRow = horizontal([progressBar, statusLabel, spacer(), selectSafeButton, clearChecksButton], spacing: 8)
-        statusRow.setHuggingPriority(.required, for: .vertical)
-        statusRow.setContentHuggingPriority(.required, for: .vertical)
+        statusRow.setHuggingPriority(.init(700), for: .vertical)
+        statusRow.setContentHuggingPriority(.init(700), for: .vertical)
 
         let statsRow = horizontal([totalCard, selectedCard, itemCountCard, availableCard], spacing: 11)
         statsRow.distribution = .fillEqually
@@ -112,13 +113,16 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             delegate: self,
             dataSource: self,
             columns: [
-                ("check", "", 24, false),
-                ("category", "清理分类", 156, true),
+                ("check", "", 22, false),
+                ("category", "清理分类", 140, true),
+                ("count", "项数", 40, false),
                 ("size", "体积", 74, false)
             ],
-            rowHeight: 44
+            rowHeight: 32
         )
+        categoryTable.intercellSpacing = NSSize(width: 6, height: 0)
         categoryTable.usesAlternatingRowBackgroundColors = false
+        categoryTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("count"))?.headerCell.alignment = .right
         categoryTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size"))?.headerCell.alignment = .right
 
         configureDataTable(
@@ -126,32 +130,33 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             delegate: self,
             dataSource: self,
             columns: [
-                ("check", "", 24, false),
-                ("name", "名称与路径", 220, true),
-                ("modified", "修改日期", 92, false),
-                ("size", "占用空间", 88, false),
-                ("action", "操作", 52, false)
+                ("check", "", 22, false),
+                ("name", "名称", 130, true),
+                ("path", "路径", 150, true),
+                ("modified", "修改日期", 82, false),
+                ("size", "占用空间", 78, false),
+                ("action", "操作", 42, false)
             ],
-            rowHeight: 40
+            rowHeight: 30
         )
         itemTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size"))?.headerCell.alignment = .right
         itemTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("action"))?.headerCell.alignment = .center
 
         let catHeader = horizontal([label("扫描分类", size: 14, weight: .semibold), spacer()], spacing: 6)
-        catHeader.setHuggingPriority(.required, for: .vertical)
-        catHeader.setContentHuggingPriority(.required, for: .vertical)
+        catHeader.setHuggingPriority(.init(700), for: .vertical)
+        catHeader.setContentHuggingPriority(.init(700), for: .vertical)
         let catScroll = makeScrollableTable(categoryTable, minHeight: 360)
         catScroll.setContentHuggingPriority(.init(1), for: .vertical)
         let catContent = stack([catHeader, catScroll], spacing: 8)
         catContent.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(catContent)
         let catPanel = panelBox(catContent, inset: 10)
-        catPanel.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        catPanel.widthAnchor.constraint(equalToConstant: 348).isActive = true
         catPanel.setContentHuggingPriority(.init(1), for: .vertical)
 
         let itemHeader = stack([detailTitle, detailSubtitle], spacing: 2)
-        itemHeader.setHuggingPriority(.required, for: .vertical)
-        itemHeader.setContentHuggingPriority(.required, for: .vertical)
+        itemHeader.setHuggingPriority(.init(700), for: .vertical)
+        itemHeader.setContentHuggingPriority(.init(700), for: .vertical)
         let itemScroll = makeScrollableTable(itemTable, minHeight: 340)
         itemScroll.setContentHuggingPriority(.init(1), for: .vertical)
         let itemContent = stack([itemHeader, itemScroll], spacing: 8)
@@ -164,7 +169,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         splitRow.alignment = .height
         splitRow.setHuggingPriority(.init(1), for: .vertical)
         splitRow.setContentHuggingPriority(.init(1), for: .vertical)
-        itemPanel.widthAnchor.constraint(equalTo: splitRow.widthAnchor, constant: -352).isActive = true
+        itemPanel.widthAnchor.constraint(equalTo: splitRow.widthAnchor, constant: -360).isActive = true
 
         let note = label("提示：常规缓存与安装包将移入废纸篓以便随时恢复；「废纸篓」分类中的项目清理时将永久删除。", size: 11, color: .secondaryLabelColor)
         note.setContentHuggingPriority(.required, for: .vertical)
@@ -474,12 +479,17 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             case "category":
                 let icon = NSImageView(image: NSImage(systemSymbolName: cat.category.symbolName, accessibilityDescription: nil) ?? NSImage())
                 icon.contentTintColor = cat.category.safety == .safe ? MibivuTheme.accentBright : MibivuTheme.warning
-                icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
-                icon.heightAnchor.constraint(equalToConstant: 18).isActive = true
+                icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+                icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
                 let name = label(cat.category.title, size: 12, weight: .medium)
                 name.lineBreakMode = .byTruncatingTail
-                let sub = label("\(cat.items.count) 项 · \(cat.category.safety.label)", size: 10, color: .secondaryLabelColor)
-                return horizontal([icon, stack([name, sub], spacing: 1), spacer()], spacing: 7)
+                name.toolTip = "\(cat.category.title) · \(cat.items.count) 项 · \(cat.category.safety.label)"
+                name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                return horizontal([icon, name], spacing: 6)
+            case "count":
+                let field = label("\(cat.items.count)", size: 11, color: .secondaryLabelColor, monospaced: true)
+                field.alignment = .right
+                return centeredCell(field, trailing: true)
             default:
                 let field = label(Format.diskSize(cat.totalBytes), size: 11, weight: .medium, monospaced: true)
                 field.alignment = .right
@@ -499,15 +509,19 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         case "name":
             let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: item.path))
             icon.imageScaling = .scaleProportionallyUpOrDown
-            icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
-            icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 18).isActive = true
             let name = label(item.name, size: 12, weight: .medium)
             name.lineBreakMode = .byTruncatingTail
-            let pathText = label(item.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"), size: 10, color: .secondaryLabelColor)
+            name.toolTip = item.name
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return horizontal([icon, name], spacing: 6)
+        case "path":
+            let pathText = label(item.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"), size: 11, color: .secondaryLabelColor)
             pathText.lineBreakMode = .byTruncatingMiddle
-            let cell = horizontal([icon, stack([name, pathText], spacing: 1)], spacing: 7)
-            cell.toolTip = item.path
-            return cell
+            pathText.toolTip = item.path
+            pathText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centeredCell(pathText)
         case "modified":
             return centeredCell(label(Format.shortDate(item.modifiedDate), size: 11, color: .secondaryLabelColor, monospaced: true))
         case "size":

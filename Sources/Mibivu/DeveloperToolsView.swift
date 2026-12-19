@@ -14,8 +14,8 @@ final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelega
         let refresh = makeActionButton("刷新", symbol: "arrow.clockwise", target: self, action: #selector(rescan))
         let header = horizontal([label("本地开发工具", size: MibivuTheme.pageTitleSize, weight: .semibold), spacer(), status, refresh], spacing: 12)
         configureDataTable(table, delegate: self, dataSource: self, columns: [
-            ("tool", "工具", 70, false), ("version", "版本", 160, true),
-            ("relationship", "管理来源与用途", 168, true), ("path", "位置", 285, true)
+            ("tool", "工具", 96, false), ("version", "版本", 160, true),
+            ("relationship", "管理来源与用途", 168, true), ("path", "位置", 265, true)
         ])
         let content = stack([header, makeScrollableTable(table)], spacing: 16)
         stretchHorizontally(content)
@@ -37,7 +37,7 @@ final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelega
     @objc func rescan() {
         guard scan == nil else { return }
         status.stringValue = "正在查询版本…"
-        let task = Task.detached(priority: .utility) { DeveloperToolInventory.scan() }
+        let task = Task.detached(priority: .utility) { await DeveloperToolInventory.scan() }
         scan = task
         Task { [weak self] in
             let rows = await task.value
@@ -64,6 +64,7 @@ final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelega
         field.lineBreakMode = .byTruncatingMiddle
         field.toolTip = value
         field.isSelectable = true
-        return field
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return centeredCell(field)
     }
 }

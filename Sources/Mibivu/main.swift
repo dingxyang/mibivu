@@ -74,8 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 4. View / Navigation menu
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "视图")
-        let moduleTitles = ["性能录制", "磁盘清理", "软件管理", "空间透视", "AI Agent 检查", "本地开发工具"]
-        for (index, title) in moduleTitles.enumerated() {
+        for (index, title) in RecorderWindow.moduleTitles.enumerated() {
             let item = viewMenu.addItem(withTitle: title, action: #selector(selectModule(_:)), keyEquivalent: "\(index + 1)")
             item.tag = index
             item.target = self

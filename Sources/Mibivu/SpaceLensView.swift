@@ -124,7 +124,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scanButton.setContentHuggingPriority(.required, for: .horizontal)
 
         let header = horizontal([ident, spacer(), chooseDirButton, scanButton], spacing: 8)
-        header.setHuggingPriority(.required, for: .vertical)
+        header.setHuggingPriority(.init(700), for: .vertical)
         header.setContentHuggingPriority(.required, for: .vertical)
 
         // Quick target presets + volume banner
@@ -140,7 +140,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         progressBar.widthAnchor.constraint(equalToConstant: 110).isActive = true
 
         let quickBar = horizontal([homeBtn, appsBtn, libBtn, dlBtn, spacer(), progressBar, statusLabel], spacing: 6)
-        quickBar.setHuggingPriority(.required, for: .vertical)
+        quickBar.setHuggingPriority(.init(700), for: .vertical)
         quickBar.setContentHuggingPriority(.required, for: .vertical)
 
         // Volume capacity strip
@@ -149,7 +149,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             horizontal([label("主卷存储概览", size: 11, weight: .semibold, color: .secondaryLabelColor), spacer(), diskSummaryLabel], spacing: 8),
             diskBar
         ], spacing: 6)
-        volumeStack.setHuggingPriority(.required, for: .vertical)
+        volumeStack.setHuggingPriority(.init(700), for: .vertical)
         volumeStack.setContentHuggingPriority(.required, for: .vertical)
         stretchHorizontally(volumeStack)
         let volumeBox = panelBox(volumeStack, inset: 10)
@@ -170,7 +170,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         breadcrumbStack.spacing = 4
 
         let navBar = horizontal([backButton, breadcrumbStack, spacer(), currentSummary], spacing: 8)
-        navBar.setHuggingPriority(.required, for: .vertical)
+        navBar.setHuggingPriority(.init(700), for: .vertical)
         navBar.setContentHuggingPriority(.required, for: .vertical)
 
         // Interactive Treemap
@@ -197,8 +197,10 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 ("size", "占用空间", 88, false),
                 ("actions", "操作", 82, false)
             ],
-            rowHeight: 34
+            rowHeight: 30
         )
+        childTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size"))?.headerCell.alignment = .right
+        childTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("actions"))?.headerCell.alignment = .center
         childTable.doubleAction = #selector(tableDoubleClicked)
         childTable.target = self
         childTable.openRow = { [weak self] in self?.openRow($0) }
@@ -208,7 +210,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             label("目录明细（按占用降序 · 双击或回车进入，⌘↑ 返回）", size: 13, weight: .semibold),
             spacer()
         ], spacing: 8)
-        tableHeader.setHuggingPriority(.required, for: .vertical)
+        tableHeader.setHuggingPriority(.init(700), for: .vertical)
         tableHeader.setContentHuggingPriority(.required, for: .vertical)
         let tableScroll = makeScrollableTable(childTable, minHeight: 224)
         tableScroll.setContentHuggingPriority(.init(1), for: .vertical)
@@ -496,12 +498,12 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             return cell
         case "count":
             if node.skippedCount > 0 {
-                return label(node.isUnreadable ? "无法读取" : "跳过 \(node.skippedCount) 项", size: 11, color: .systemOrange)
+                return centeredCell(label(node.isUnreadable ? "无法读取" : "跳过 \(node.skippedCount) 项", size: 11, color: .systemOrange))
             }
             let text = node.isDirectory ? "\(node.fileCount) 项" : "文件"
-            return label(text, size: 11, color: .secondaryLabelColor, monospaced: true)
+            return centeredCell(label(text, size: 11, color: .secondaryLabelColor, monospaced: true))
         case "share":
-            if node.isUnreadable { return label("—", size: 11) }
+            if node.isUnreadable { return centeredCell(label("—", size: 11)) }
             let total = max(1, current.sizeBytes)
             let ratio = Double(node.sizeBytes) / Double(total)
             let bar = CapacityBarView()
@@ -514,7 +516,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case "size":
             let field = label(node.isUnreadable ? "—" : Format.diskSize(node.sizeBytes), size: 11, weight: .medium, monospaced: true)
             field.alignment = .right
-            return field
+            return centeredCell(field, trailing: true)
         default:
             let reveal = makeInlineButton("", symbol: "folder", target: self, action: #selector(rowReveal(_:)))
             reveal.tag = row
@@ -523,7 +525,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             trash.tag = row
             trash.toolTip = "移到废纸篓"
             trash.contentTintColor = MibivuTheme.danger
-            return horizontal([reveal, trash], spacing: 4)
+            return centeredCell(horizontal([reveal, trash], spacing: 4), centerX: true)
         }
     }
 }

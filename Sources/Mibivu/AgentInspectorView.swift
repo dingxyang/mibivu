@@ -110,6 +110,10 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         pane.documentView = doc
         doc.translatesAutoresizingMaskIntoConstraints = false
         doc.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
+        let minDocHeight = doc.heightAnchor.constraint(greaterThanOrEqualTo: pane.contentView.heightAnchor)
+        let idealDocHeight = doc.heightAnchor.constraint(equalTo: pane.contentView.heightAnchor)
+        idealDocHeight.priority = NSLayoutConstraint.Priority(200)
+        NSLayoutConstraint.activate([minDocHeight, idealDocHeight])
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "sparkles.rectangle.stack", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = MibivuTheme.accentBright
@@ -142,6 +146,8 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         }
 
         let header = horizontal([ident, spacer(), agentPopup, inspectButton], spacing: 8)
+        header.setHuggingPriority(.init(700), for: .vertical)
+        header.setContentHuggingPriority(.required, for: .vertical)
 
         progressBar.style = .bar
         progressBar.isIndeterminate = true
@@ -149,17 +155,23 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         progressBar.isHidden = true
         progressBar.widthAnchor.constraint(equalToConstant: 140).isActive = true
         let statusRow = horizontal([progressBar, statusLabel, spacer(), envLabel], spacing: 8)
+        statusRow.setHuggingPriority(.init(700), for: .vertical)
+        statusRow.setContentHuggingPriority(.required, for: .vertical)
 
         let statsRow = horizontal([scoreCard, findingsCard, storageCard, processCard], spacing: 11)
         statsRow.distribution = .fillEqually
         statsRow.alignment = .height
         statsRow.heightAnchor.constraint(equalToConstant: 86).isActive = true
+        statsRow.setHuggingPriority(.init(700), for: .vertical)
+        statsRow.setContentHuggingPriority(.required, for: .vertical)
 
         subTabControl.selectedSegment = 0
         subTabControl.target = self
         subTabControl.action = #selector(handleSubTabChanged)
         subTabControl.controlSize = .regular
         let tabBar = horizontal([subTabControl, spacer()], spacing: 8)
+        tabBar.setHuggingPriority(.init(700), for: .vertical)
+        tabBar.setContentHuggingPriority(.required, for: .vertical)
 
         diagnosticsPanel = buildDiagnosticsPanel()
         storagePanel = buildStoragePanel()
@@ -168,10 +180,12 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
         let tabContainer = NSView()
         tabContainer.translatesAutoresizingMaskIntoConstraints = false
+        tabContainer.setContentHuggingPriority(.init(1), for: .vertical)
         for panel in [diagnosticsPanel!, storagePanel!, processPanel!, componentPanel!] {
+            panel.setContentHuggingPriority(.init(1), for: .vertical)
             tabContainer.pin(panel, inset: 0)
         }
-        tabContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 430).isActive = true
+        tabContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
 
         let body = stack([header, statusRow, statsRow, tabBar, tabContainer], spacing: 14)
         stretchHorizontally(body)
@@ -200,13 +214,24 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             columns: [
                 ("severity", "级别", 66, false),
                 ("dimension", "维度", 92, false),
-                ("detail", "检查项与修复建议", 380, true),
+                ("title", "检查项", 210, true),
+                ("detail", "详情与建议", 240, true),
                 ("action", "定位", 56, false)
             ],
-            rowHeight: 56
+            rowHeight: 32
         )
+        findingsTable.usesAlternatingRowBackgroundColors = false
+        findingsTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("severity"))?.headerCell.alignment = .center
+        findingsTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("dimension"))?.headerCell.alignment = .center
+        findingsTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("action"))?.headerCell.alignment = .center
 
-        let content = stack([topBar, makeScrollableTable(findingsTable, height: 390)], spacing: 8)
+        topBar.setHuggingPriority(.init(700), for: .vertical)
+        topBar.setContentHuggingPriority(.required, for: .vertical)
+        topBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        let scroll = makeScrollableTable(findingsTable, minHeight: 300)
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let content = stack([topBar, scroll], spacing: 8)
+        content.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(content)
         return panelBox(content, inset: 12)
     }
@@ -228,7 +253,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         }
 
         let topBar = horizontal([
-            stack([storageTitleLabel, storageSummaryLabel], spacing: 2),
+            makePanelTitleStack(storageTitleLabel, storageSummaryLabel),
             spacer(),
             selectSafeButton,
             clearChecksButton,
@@ -241,16 +266,28 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             dataSource: self,
             columns: [
                 ("check", "", 26, false),
-                ("name", "目录与说明", 260, true),
+                ("name", "目录", 150, true),
+                ("description", "说明", 210, true),
                 ("safety", "建议", 74, false),
                 ("count", "文件数", 64, false),
                 ("size", "占用空间", 86, false),
                 ("action", "操作", 52, false)
             ],
-            rowHeight: 42
+            rowHeight: 30
         )
+        storageTable.usesAlternatingRowBackgroundColors = false
+        storageTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("safety"))?.headerCell.alignment = .center
+        storageTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("count"))?.headerCell.alignment = .right
+        storageTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size"))?.headerCell.alignment = .right
+        storageTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("action"))?.headerCell.alignment = .center
 
-        let content = stack([topBar, makeScrollableTable(storageTable, height: 390)], spacing: 8)
+        topBar.setHuggingPriority(.init(700), for: .vertical)
+        topBar.setContentHuggingPriority(.required, for: .vertical)
+        topBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        let scroll = makeScrollableTable(storageTable, minHeight: 300)
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let content = stack([topBar, scroll], spacing: 8)
+        content.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(content)
         return panelBox(content, inset: 12)
     }
@@ -258,7 +295,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private func buildProcessPanel() -> NSView {
         configureInline(refreshProcessesButton, title: "刷新进程", action: #selector(handleRefreshProcesses))
         let topBar = horizontal([
-            stack([processTitleLabel, processSummaryLabel], spacing: 2),
+            makePanelTitleStack(processTitleLabel, processSummaryLabel),
             spacer(),
             refreshProcessesButton
         ], spacing: 8)
@@ -269,24 +306,38 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             dataSource: self,
             columns: [
                 ("pid", "PID", 64, false),
-                ("name", "进程与路径", 220, true),
+                ("name", "进程", 130, true),
+                ("path", "路径", 190, true),
                 ("role", "角色", 96, false),
                 ("footprint", "Footprint", 88, false),
                 ("rss", "RSS", 84, false),
                 ("uptime", "运行时长", 78, false),
                 ("action", "操作", 88, false)
             ],
-            rowHeight: 40
+            rowHeight: 30
         )
+        processTable.usesAlternatingRowBackgroundColors = false
+        processTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("pid"))?.headerCell.alignment = .right
+        processTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("role"))?.headerCell.alignment = .center
+        processTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("footprint"))?.headerCell.alignment = .right
+        processTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("rss"))?.headerCell.alignment = .right
+        processTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("uptime"))?.headerCell.alignment = .right
+        processTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("action"))?.headerCell.alignment = .center
 
-        let content = stack([topBar, makeScrollableTable(processTable, height: 390)], spacing: 8)
+        topBar.setHuggingPriority(.init(700), for: .vertical)
+        topBar.setContentHuggingPriority(.required, for: .vertical)
+        topBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        let scroll = makeScrollableTable(processTable, minHeight: 300)
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let content = stack([topBar, scroll], spacing: 8)
+        content.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(content)
         return panelBox(content, inset: 12)
     }
 
     private func buildComponentPanel() -> NSView {
         let topBar = horizontal([
-            stack([componentTitleLabel, componentSummaryLabel], spacing: 2),
+            makePanelTitleStack(componentTitleLabel, componentSummaryLabel),
             spacer()
         ], spacing: 8)
 
@@ -304,17 +355,38 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             ],
             rowHeight: 36
         )
+        componentTable.usesAlternatingRowBackgroundColors = false
+        componentTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("kind"))?.headerCell.alignment = .center
+        componentTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("status"))?.headerCell.alignment = .center
+        componentTable.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("action"))?.headerCell.alignment = .center
 
-        let content = stack([topBar, makeScrollableTable(componentTable, height: 390)], spacing: 8)
+        topBar.setHuggingPriority(.init(700), for: .vertical)
+        topBar.setContentHuggingPriority(.required, for: .vertical)
+        topBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        let scroll = makeScrollableTable(componentTable, minHeight: 300)
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let content = stack([topBar, scroll], spacing: 8)
+        content.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(content)
         return panelBox(content, inset: 12)
+    }
+
+    private func makePanelTitleStack(_ title: NSTextField, _ summary: NSTextField) -> NSStackView {
+        title.setContentCompressionResistancePriority(.required, for: .vertical)
+        summary.setContentCompressionResistancePriority(.required, for: .vertical)
+        let group = stack([title, summary], spacing: 2)
+        group.setHuggingPriority(.init(700), for: .vertical)
+        group.setContentHuggingPriority(.required, for: .vertical)
+        group.setClippingResistancePriority(.required, for: .vertical)
+        group.setContentCompressionResistancePriority(.required, for: .vertical)
+        return group
     }
 
     private func configureInline(_ button: NSButton, title: String, action: Selector) {
         button.title = title
         button.target = self
         button.action = action
-        button.bezelStyle = .accessoryBarAction
+        button.bezelStyle = .rounded
         button.controlSize = .small
         button.setContentHuggingPriority(.required, for: .horizontal)
     }
@@ -599,6 +671,12 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         }
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = PopulatedAlternatingRowView()
+        rowView.isAlternateRow = (row % 2 == 1)
+        return rowView
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let id = tableColumn?.identifier.rawValue else { return nil }
         switch tableView {
@@ -629,19 +707,22 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             return centered(makeBadge(item.severity.label, color: color))
         case "dimension":
             return centered(label(item.dimension.title, size: 11, color: .secondaryLabelColor))
-        case "detail":
+        case "title":
             let titleField = label(item.title, size: 12, weight: .semibold)
             titleField.lineBreakMode = .byTruncatingTail
+            titleField.toolTip = item.title
+            titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centered(titleField, alignLeading: true)
+        case "detail":
             var detailText = item.detail
             if let suggestion = item.suggestion, !suggestion.isEmpty {
                 detailText += " 建议：\(suggestion)"
             }
             let detailField = label(detailText, size: 11, color: .secondaryLabelColor)
-            detailField.maximumNumberOfLines = 2
             detailField.lineBreakMode = .byTruncatingTail
-            let col = stack([titleField, detailField], spacing: 2)
-            stretchHorizontally(col)
-            return col
+            detailField.toolTip = detailText
+            detailField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centered(detailField, alignLeading: true)
         case "action":
             guard item.path != nil else { return NSView() }
             let btn = makeInlineButton("", symbol: "folder", target: self, action: #selector(revealFindingPath(_:)))
@@ -665,18 +746,26 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         case "name":
             let nameField = label(item.name, size: 12, weight: .semibold)
             nameField.lineBreakMode = .byTruncatingTail
-            let descField = label(item.description, size: 10, color: .secondaryLabelColor)
+            nameField.toolTip = item.name
+            nameField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centered(nameField, alignLeading: true)
+        case "description":
+            let descField = label(item.description, size: 11, color: .secondaryLabelColor)
             descField.lineBreakMode = .byTruncatingMiddle
-            let col = stack([nameField, descField], spacing: 2)
-            stretchHorizontally(col)
-            return col
+            descField.toolTip = item.description
+            descField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centered(descField, alignLeading: true)
         case "safety":
             let color: NSColor = item.safety == .safe ? MibivuTheme.accentBright : MibivuTheme.warning
             return centered(makeBadge(item.safety.label, color: color))
         case "count":
-            return centered(label("\(item.itemCount)", size: 11, color: .secondaryLabelColor, monospaced: true))
+            let field = label("\(item.itemCount)", size: 11, color: .secondaryLabelColor, monospaced: true)
+            field.alignment = .right
+            return centeredCell(field, trailing: true)
         case "size":
-            return centered(label(Format.diskSize(item.sizeBytes), size: 12, weight: .semibold, monospaced: true))
+            let field = label(Format.diskSize(item.sizeBytes), size: 12, weight: .semibold, monospaced: true)
+            field.alignment = .right
+            return centeredCell(field, trailing: true)
         case "action":
             let btn = makeInlineButton("", symbol: "folder", target: self, action: #selector(revealStoragePath(_:)))
             btn.tag = row
@@ -692,15 +781,21 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         let proc = procs[row]
         switch column {
         case "pid":
-            return centered(label("\(proc.pid)", size: 11, monospaced: true))
+            let field = label("\(proc.pid)", size: 11, monospaced: true)
+            field.alignment = .right
+            return centeredCell(field, trailing: true)
         case "name":
             let nameField = label(proc.name, size: 12, weight: .semibold)
             nameField.lineBreakMode = .byTruncatingTail
-            let pathField = label(proc.executablePath, size: 10, color: .secondaryLabelColor)
+            nameField.toolTip = proc.name
+            nameField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centered(nameField, alignLeading: true)
+        case "path":
+            let pathField = label(proc.executablePath.replacingOccurrences(of: NSHomeDirectory(), with: "~"), size: 11, color: .secondaryLabelColor)
             pathField.lineBreakMode = .byTruncatingMiddle
-            let col = stack([nameField, pathField], spacing: 2)
-            stretchHorizontally(col)
-            return col
+            pathField.toolTip = proc.executablePath
+            pathField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centered(pathField, alignLeading: true)
         case "role":
             let color: NSColor = switch proc.role {
             case .cli: MibivuTheme.accentBright
@@ -710,11 +805,17 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             }
             return centered(makeBadge(proc.role.label, color: color))
         case "footprint":
-            return centered(label(Format.memory(proc.footprintBytes), size: 11, weight: .semibold, monospaced: true))
+            let field = label(Format.memory(proc.footprintBytes), size: 11, weight: .semibold, monospaced: true)
+            field.alignment = .right
+            return centeredCell(field, trailing: true)
         case "rss":
-            return centered(label(Format.memory(proc.rssBytes), size: 11, color: .secondaryLabelColor, monospaced: true))
+            let field = label(Format.memory(proc.rssBytes), size: 11, color: .secondaryLabelColor, monospaced: true)
+            field.alignment = .right
+            return centeredCell(field, trailing: true)
         case "uptime":
-            return centered(label(formatUptime(proc.uptimeSeconds), size: 11, color: .secondaryLabelColor, monospaced: true))
+            let field = label(formatUptime(proc.uptimeSeconds), size: 11, color: .secondaryLabelColor, monospaced: true)
+            field.alignment = .right
+            return centeredCell(field, trailing: true)
         case "action":
             let reveal = makeInlineButton("", symbol: "folder", target: self, action: #selector(revealProcessPath(_:)))
             reveal.tag = row
@@ -723,7 +824,7 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             kill.tag = row
             kill.toolTip = "结束进程 (SIGTERM)"
             kill.contentTintColor = MibivuTheme.danger
-            return horizontal([reveal, kill], spacing: 4)
+            return centered(horizontal([reveal, kill], spacing: 4))
         default:
             return nil
         }

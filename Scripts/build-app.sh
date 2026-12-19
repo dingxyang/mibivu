@@ -54,7 +54,8 @@ if [[ -n "${MIBIVU_UPDATER_PUBLIC_KEY:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :MibivuUpdaterPublicKey ${MIBIVU_UPDATER_PUBLIC_KEY}" "$stage/Contents/Info.plist"
 fi
 plutil -lint "$stage/Contents/Info.plist"
-codesign --force --sign - "$stage"
+codesign_identity="${MIBIVU_CODESIGN_IDENTITY:--}"
+codesign --force --sign "$codesign_identity" "$stage"
 codesign --verify --strict "$stage"
 rm -rf "$output/Mibivu.app"
 ditto "$stage" "$output/Mibivu.app"

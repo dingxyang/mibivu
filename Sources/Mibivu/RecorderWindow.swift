@@ -6,18 +6,18 @@ import RecorderCore
 @MainActor
 final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private enum Module: Int, CaseIterable {
-        case recorder = 0
-        case diskCleaner = 1
-        case appManager = 2
+        case appManager = 0
+        case recorder = 1
+        case diskCleaner = 2
         case spaceLens = 3
         case agentInspector = 4
         case developerTools = 5
 
         var title: String {
             switch self {
+            case .appManager: "软件管理"
             case .recorder: "性能录制"
             case .diskCleaner: "磁盘清理"
-            case .appManager: "软件管理"
             case .spaceLens: "空间透视"
             case .agentInspector: "AI Agent 检查"
             case .developerTools: "本地开发工具"
@@ -41,14 +41,16 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             case .diskCleaner: "所有常规缓存与大文件默认安全移至废纸篓；仅废纸篓内项目清理时永久删除。"
             case .appManager: "自动关联 ~/Library 下的缓存、配置、容器与日志，彻底清理应用残留。"
             case .spaceLens: "单击矩形色块下钻子目录，双击或右键可在访达中定位或移至废纸篓。"
-            case .developerTools: "查看本机工具链、版本管理器及其安装位置。"
+            case .developerTools: "查看本机语言工具链、Java 与移动端开发环境、Agent CLI 及其安装位置。"
             case .agentInspector: "只读巡检 Claude、Codex、AGY 与 Gemini 的配置、MCP、缓存、进程与安全基线，清理项默认安全移至废纸篓。"
             }
         }
     }
 
+    static var moduleTitles: [String] { Module.allCases.map(\.title) }
+
     private let recorder: RecorderController
-    private var activeModule: Module = .recorder
+    private var activeModule: Module = .appManager
     private var navButtons: [Module: SidebarNavButton] = [:]
     private var recorderSidebarSection: NSView!
     private var diskSidebarSection: NSView!
@@ -128,7 +130,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         agentInspectorView.onDiskChanged = { [weak self] in self?.refreshSidebarDiskInfo() }
         recorder.watchApplications()
         refreshSidebarDiskInfo()
-        switchModule(.recorder)
+        switchModule(.appManager)
         publish()
     }
 
@@ -255,7 +257,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
                               label("性能录制与磁盘管理", size: 11, color: .secondaryLabelColor)], spacing: 2)
         let brand = horizontal([logo, wordmark], spacing: 7)
 
-        // 4-module navigation
+        // Module navigation
         var moduleButtons: [NSView] = []
         for module in Module.allCases {
             let btn = SidebarNavButton(title: module.title, symbol: module.symbol) { [weak self] in
@@ -348,7 +350,7 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private func makeWorkspaceContainer() -> NSView {
         let container = NSView()
         recorderWorkspaceView = makeWorkspace()
-        for view in [recorderWorkspaceView!, diskCleanerView, appManagerView, spaceLensView, agentInspectorView, developerToolsView] {
+        for view in [appManagerView, recorderWorkspaceView!, diskCleanerView, spaceLensView, agentInspectorView, developerToolsView] {
             container.pin(view, inset: 0)
         }
         return container
@@ -439,6 +441,10 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         pane.documentView = document
         document.translatesAutoresizingMaskIntoConstraints = false
         document.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor).isActive = true
+        let minDocHeight = document.heightAnchor.constraint(greaterThanOrEqualTo: pane.contentView.heightAnchor)
+        let idealDocHeight = document.heightAnchor.constraint(equalTo: pane.contentView.heightAnchor)
+        idealDocHeight.priority = NSLayoutConstraint.Priority(200)
+        NSLayoutConstraint.activate([minDocHeight, idealDocHeight])
 
         targetIcon.imageScaling = .scaleProportionallyUpOrDown
         targetIcon.widthAnchor.constraint(equalToConstant: 42).isActive = true
@@ -497,16 +503,39 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         configure(processes, columns: [("process", "进程", 116), ("pid", "PID", 49), ("source", "归属依据", 65),
                                         ("footprint", "Footprint", 76), ("rss", "RSS", 79)])
         configure(stages, columns: [("time", "时间", 51), ("event", "事件", 156)])
-        let detail = stack([processSectionTitle, scroll(table: processes, height: 127)], spacing: 7)
-        let markers = stack([eventSectionTitle, scroll(table: stages, height: 127)], spacing: 7)
+        processSectionTitle.setContentHuggingPriority(.required, for: .vertical)
+        eventSectionTitle.setContentHuggingPriority(.required, for: .vertical)
+        let processScroll = scroll(table: processes, height: nil, minHeight: 140)
+        let stageScroll = scroll(table: stages, height: nil, minHeight: 140)
+        processScroll.setContentHuggingPriority(.init(1), for: .vertical)
+        stageScroll.setContentHuggingPriority(.init(1), for: .vertical)
+        let detail = stack([processSectionTitle, processScroll], spacing: 7)
+        let markers = stack([eventSectionTitle, stageScroll], spacing: 7)
+        detail.setHuggingPriority(.init(1), for: .vertical)
+        markers.setHuggingPriority(.init(1), for: .vertical)
         stretchHorizontally(detail)
         stretchHorizontally(markers)
         let detailPanel = panelBox(detail, inset: 10)
         let markerPanel = panelBox(markers, inset: 10)
+        detailPanel.setContentHuggingPriority(.init(1), for: .vertical)
+        markerPanel.setContentHuggingPriority(.init(1), for: .vertical)
         markerPanel.widthAnchor.constraint(equalToConstant: 231).isActive = true
         let tables = horizontal([detailPanel, markerPanel], spacing: 11)
         detailPanel.widthAnchor.constraint(equalTo: tables.widthAnchor, constant: -242).isActive = true
-        tables.alignment = .top
+        tables.alignment = .height
+        tables.setHuggingPriority(.init(1), for: .vertical)
+        tables.setContentHuggingPriority(.init(1), for: .vertical)
+
+        header.setHuggingPriority(.init(700), for: .vertical)
+        header.setContentHuggingPriority(.init(700), for: .vertical)
+        statusRow.setHuggingPriority(.init(700), for: .vertical)
+        statusRow.setContentHuggingPriority(.init(700), for: .vertical)
+        statsRow.setHuggingPriority(.init(700), for: .vertical)
+        statsRow.setContentHuggingPriority(.init(700), for: .vertical)
+        compareBox.setContentHuggingPriority(.init(700), for: .vertical)
+        graph.setHuggingPriority(.init(700), for: .vertical)
+        graph.setContentHuggingPriority(.init(700), for: .vertical)
+        baseline.setContentHuggingPriority(.init(700), for: .vertical)
 
         let workspace = stack([header, statusRow, statsRow, compareBox, graph, tables, baseline], spacing: 13)
         workspace.detachesHiddenViews = true
@@ -538,13 +567,17 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         }
     }
 
-    private func scroll(table: NSTableView, height: CGFloat?) -> NSScrollView {
+    private func scroll(table: NSTableView, height: CGFloat?, minHeight: CGFloat? = nil) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.documentView = table
-        if let height { scroll.heightAnchor.constraint(equalToConstant: height).isActive = true }
+        if let height {
+            scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+        } else if let minHeight {
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight).isActive = true
+        }
         return scroll
     }
 
@@ -846,7 +879,8 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             }
             let view = label(text, size: 11, monospaced: true)
             view.lineBreakMode = .byTruncatingTail
-            return view
+            view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centeredCell(view)
         }
 
         if tableView === processes {
@@ -862,7 +896,8 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             let view = label(string, size: 11, monospaced: column != "process" && column != "source")
             view.lineBreakMode = .byTruncatingTail
             view.toolTip = p.process.executable
-            return view
+            view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return centeredCell(view)
         }
 
         let event = eventRows[row]
@@ -878,7 +913,8 @@ final class RecorderWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         let view = label(text, size: 11, monospaced: column == "time")
         view.lineBreakMode = .byTruncatingTail
         view.toolTip = event.pid.map { "\(event.label) (PID \($0))" } ?? event.label
-        return view
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return centeredCell(view)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -997,6 +1033,7 @@ func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
     field.font = monospaced ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
     field.textColor = color
     field.maximumNumberOfLines = 1
+    field.setContentCompressionResistancePriority(.required, for: .vertical)
     return field
 }
 
@@ -1008,6 +1045,7 @@ func stack(_ views: [NSView], spacing: CGFloat) -> NSStackView {
     view.alignment = .leading
     view.spacing = spacing
     view.detachesHiddenViews = false
+    view.setClippingResistancePriority(.required, for: .vertical)
     return view
 }
 
@@ -1023,6 +1061,7 @@ func horizontal(_ views: [NSView], spacing: CGFloat) -> NSStackView {
     view.distribution = .fill
     view.alignment = .centerY
     view.spacing = spacing
+    view.setClippingResistancePriority(.required, for: .vertical)
     return view
 }
 

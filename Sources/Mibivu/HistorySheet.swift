@@ -243,7 +243,8 @@ final class HistorySheet: NSWindowController, NSTableViewDataSource, NSTableView
         }
         let cell = label(title, size: 12, weight: key == "app" ? .medium : .regular, monospaced: key != "app")
         cell.lineBreakMode = .byTruncatingTail
-        return cell
+        cell.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return centeredCell(cell)
     }
 
     private func storageSize(_ bytes: UInt64) -> String {
