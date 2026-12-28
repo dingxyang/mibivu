@@ -1,5 +1,6 @@
 import AgentInspectorCore
 import AppKit
+import DiskCore
 
 @MainActor
 final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
@@ -15,6 +16,8 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
     }
 
     private let registry = AgentInspectorRegistry.shared
+    private let snapshotStore = ScanSnapshotStore.shared
+    private var cachedReports: [AgentKind: AgentInspectionReport] = [:]
     private var selectedAgent: AgentKind = .claude
     private var report: AgentInspectionReport?
     private var storageItems: [AgentStorageItem] = []
@@ -85,7 +88,13 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     func activateIfNeeded() {
         if !hasInspectedOnce && !isBusy {
-            startInspection()
+            if let cached = loadCachedReport(for: selectedAgent) {
+                hasInspectedOnce = true
+                applyReport(cached)
+                statusLabel.stringValue = "历史检查（\(Format.snapshotTime(cached.inspectedAt))）· 共检测 \(cached.findings.count) 项（\(cached.healthGrade)）"
+            } else {
+                startInspection()
+            }
         }
     }
 
@@ -406,7 +415,16 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
         if let raw = agentPopup.selectedItem?.representedObject as? String,
            let kind = AgentKind(rawValue: raw) {
             selectedAgent = kind
-            startInspection()
+            activeTask?.cancel()
+            activeTask = nil
+            if let cached = loadCachedReport(for: kind) {
+                hasInspectedOnce = true
+                applyReport(cached)
+                setBusy(false, message: "历史检查（\(Format.snapshotTime(cached.inspectedAt))）· 共检测 \(cached.findings.count) 项（\(cached.healthGrade)）")
+            } else {
+                clearDisplayedReport(for: kind)
+                startInspection()
+            }
         }
     }
 
@@ -545,11 +563,59 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     // MARK: - Inspection Execution
 
+    private func snapshotKey(for agent: AgentKind) -> String {
+        "agent-inspector-\(agent.rawValue)"
+    }
+
+    private func loadCachedReport(for agent: AgentKind) -> AgentInspectionReport? {
+        if let cached = cachedReports[agent] {
+            return cached
+        }
+        guard let snapshot = snapshotStore.load(AgentInspectionReport.self, key: snapshotKey(for: agent)),
+              snapshot.payload.agent == agent else {
+            return nil
+        }
+        cachedReports[agent] = snapshot.payload
+        return snapshot.payload
+    }
+
+    private func saveSnapshot(_ report: AgentInspectionReport) {
+        cachedReports[report.agent] = report
+        snapshotStore.saveInBackground(report, key: snapshotKey(for: report.agent), updatedAt: report.inspectedAt)
+    }
+
+    private func clearDisplayedReport(for agent: AgentKind) {
+        report = nil
+        storageItems = []
+        filteredFindings = []
+        updateAgentTitles(for: agent)
+        envLabel.stringValue = ""
+        scoreCard.valueLabel.stringValue = "—"
+        scoreCard.valueLabel.textColor = .labelColor
+        scoreCard.detailLabel.stringValue = "等待检查"
+        findingsCard.valueLabel.stringValue = "—"
+        findingsCard.detailLabel.stringValue = "配置 / 安全 / 磁盘 / 进程"
+        storageCard.valueLabel.stringValue = "—"
+        storageCard.detailLabel.stringValue = "日志、缓存与会话历史"
+        processCard.valueLabel.stringValue = "—"
+        processCard.detailLabel.stringValue = "CLI / Desktop / 子进程"
+        findingsTable.reloadData()
+        storageTable.reloadData()
+        updateStorageSummary()
+        processSummaryLabel.stringValue = "未检测"
+        processTable.reloadData()
+        componentSummaryLabel.stringValue = "未扫描"
+        componentTable.reloadData()
+    }
+
     private func startInspection(completionMessage: String? = nil) {
         guard let provider = registry.provider(for: selectedAgent) else { return }
         activeTask?.cancel()
         hasInspectedOnce = true
-        setBusy(true, message: "正在执行 \(selectedAgent.displayName) 智能检查…")
+        let hasExisting = report?.agent == selectedAgent
+        setBusy(true, message: hasExisting
+            ? "正在后台更新 \(selectedAgent.displayName) 检查结果…"
+            : "正在执行 \(selectedAgent.displayName) 智能检查…")
         updateAgentTitles(for: selectedAgent)
 
         let onProgress: @Sendable (AgentCheckDimension, String) -> Void = { [weak self] _, message in
@@ -565,7 +631,8 @@ final class AgentInspectorView: NSView, NSTableViewDataSource, NSTableViewDelega
             )
             guard let self, !Task.isCancelled else { return }
             self.applyReport(result)
-            self.setBusy(false, message: completionMessage ?? "检查完成 · 共检测 \(result.findings.count) 项（\(result.healthGrade)）")
+            self.saveSnapshot(result)
+            self.setBusy(false, message: completionMessage ?? "检查完成 · 共检测 \(result.findings.count) 项（\(result.healthGrade)）· 更新于 \(Format.snapshotTime(result.inspectedAt))")
         }
     }
 

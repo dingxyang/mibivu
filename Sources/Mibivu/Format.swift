@@ -37,6 +37,24 @@ enum Format {
         return formatter.string(from: date)
     }
 
+    static func snapshotTime(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let formatter = DateFormatter()
+        if calendar.isDateInToday(date) {
+            formatter.dateFormat = "HH:mm"
+            return "今天 \(formatter.string(from: date))"
+        } else if calendar.isDateInYesterday(date) {
+            formatter.dateFormat = "HH:mm"
+            return "昨天 \(formatter.string(from: date))"
+        } else if calendar.component(.year, from: date) == calendar.component(.year, from: Date()) {
+            formatter.dateFormat = "MM-dd HH:mm"
+            return formatter.string(from: date)
+        } else {
+            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            return formatter.string(from: date)
+        }
+    }
+
     static func cpu(_ percent: Double?) -> String {
         percent.map { String(format: "%.1f%%", $0) } ?? "—"
     }

@@ -25,8 +25,11 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onDiskChanged: (() -> Void)?
 
     private let scanner = SpaceScanner(maxDepth: 10)
+    private let snapshotStore = ScanSnapshotStore.shared
+    private var cachedTrees: [String: (tree: SpaceNode, updatedAt: Date)] = [:]
     private var rootNode: SpaceNode?
     private var currentPath: String?
+    private var lastScannedAt: Date?
     private var selectedRootURL: URL = FileManager.default.homeDirectoryForCurrentUser
     private var isScanning = false
     private var hasScannedOnce = false
@@ -64,14 +67,16 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func activateIfNeeded() {
         refreshVolumeBanner()
         if !hasScannedOnce && !isScanning {
-            startScan(url: selectedRootURL)
+            if !showCachedSnapshot(for: selectedRootURL) {
+                startScan(url: selectedRootURL, clearExisting: false)
+            }
         }
     }
 
     func triggerRescan() {
         refreshVolumeBanner()
         guard !isScanning else { return }
-        startScan(url: selectedRootURL)
+        startScan(url: selectedRootURL, clearExisting: false)
     }
 
     func cancelTasks() {
@@ -235,10 +240,81 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    @objc private func scanHome() { startScan(url: FileManager.default.homeDirectoryForCurrentUser) }
-    @objc private func scanApps() { startScan(url: URL(fileURLWithPath: "/Applications")) }
-    @objc private func scanLibrary() { startScan(url: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")) }
-    @objc private func scanDownloads() { startScan(url: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) }
+    private func loadSnapshot(for url: URL) -> (tree: SpaceNode, updatedAt: Date)? {
+        let canonical = SpaceNode.canonicalPath(url.path)
+        if let cached = cachedTrees[canonical] {
+            return cached
+        }
+        let key = ScanSnapshotStore.spaceLensKey(for: canonical)
+        guard let snapshot = snapshotStore.load(SpaceNode.self, key: key),
+              snapshot.payload.path == canonical else {
+            return nil
+        }
+        let entry = (snapshot.payload, snapshot.updatedAt)
+        cachedTrees[canonical] = entry
+        return entry
+    }
+
+    @discardableResult
+    private func showCachedSnapshot(for url: URL) -> Bool {
+        guard let cached = loadSnapshot(for: url) else { return false }
+        selectedRootURL = url
+        rootNode = cached.tree
+        currentPath = cached.tree.path
+        lastScannedAt = cached.updatedAt
+        hasScannedOnce = true
+        if cached.tree.isUnreadable {
+            statusLabel.stringValue = "历史快照（\(Format.snapshotTime(cached.updatedAt))）· 无法读取目录"
+        } else if cached.tree.skippedCount > 0 {
+            statusLabel.stringValue = "历史快照（\(Format.snapshotTime(cached.updatedAt))）· 跳过 \(cached.tree.skippedCount) 项"
+        } else {
+            statusLabel.stringValue = "历史快照（\(Format.snapshotTime(cached.updatedAt))）· 共 \(cached.tree.fileCount) 个文件 · \(Format.diskSize(cached.tree.sizeBytes))"
+        }
+        publishCurrentNode()
+        return true
+    }
+
+    private func saveSnapshot(tree: SpaceNode, at date: Date) {
+        cachedTrees[tree.path] = (tree, date)
+        let pruned = tree.prunedForSnapshot()
+        let key = ScanSnapshotStore.spaceLensKey(for: tree.path)
+        snapshotStore.saveInBackground(
+            pruned,
+            key: key,
+            updatedAt: date,
+            prunePrefix: "space-lens-",
+            maxFilesForPrefix: 8
+        )
+    }
+
+    private func switchRoot(to url: URL) {
+        let targetCanonical = SpaceNode.canonicalPath(url.path)
+        if let rootNode, rootNode.path == targetCanonical {
+            selectedRootURL = url
+            if currentPath != targetCanonical {
+                currentPath = targetCanonical
+                publishCurrentNode()
+            }
+            return
+        }
+        if isScanning {
+            activeTask?.cancel()
+            activeTask = nil
+            isScanning = false
+            treemap.isScanning = false
+            progressBar.stopAnimation(nil)
+            progressBar.isHidden = true
+            scanButton.title = "重新扫描"
+        }
+        if !showCachedSnapshot(for: url) {
+            startScan(url: url, clearExisting: true)
+        }
+    }
+
+    @objc private func scanHome() { switchRoot(to: FileManager.default.homeDirectoryForCurrentUser) }
+    @objc private func scanApps() { switchRoot(to: URL(fileURLWithPath: "/Applications")) }
+    @objc private func scanLibrary() { switchRoot(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")) }
+    @objc private func scanDownloads() { switchRoot(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) }
 
     @objc private func chooseFolder() {
         let panel = NSOpenPanel()
@@ -251,7 +327,7 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
-                self?.startScan(url: url)
+                self?.switchRoot(to: url)
             }
         }
     }
@@ -265,42 +341,60 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             progressBar.stopAnimation(nil)
             progressBar.isHidden = true
             scanButton.title = "重新扫描"
-            statusLabel.stringValue = "扫描已停止"
+            if rootNode != nil, let lastScannedAt {
+                statusLabel.stringValue = "已停止更新 · 当前展示历史快照（\(Format.snapshotTime(lastScannedAt))）"
+            } else {
+                statusLabel.stringValue = "扫描已停止"
+            }
         } else {
-            startScan(url: selectedRootURL)
+            startScan(url: selectedRootURL, clearExisting: false)
         }
     }
 
-    private func startScan(url: URL) {
+    private func startScan(url: URL, clearExisting: Bool) {
         activeTask?.cancel()
         selectedRootURL = url
         hasScannedOnce = true
         isScanning = true
         treemap.isScanning = true
-        treemap.currentNode = nil
-        rootNode = nil
-        currentPath = nil
-        childTable.reloadData()
-        rebuildBreadcrumbs()
+        if clearExisting {
+            treemap.currentNode = nil
+            rootNode = nil
+            currentPath = nil
+            lastScannedAt = nil
+            childTable.reloadData()
+            rebuildBreadcrumbs()
+            currentSummary.stringValue = ""
+        }
 
+        let hasExisting = rootNode != nil
         progressBar.isHidden = false
         progressBar.startAnimation(nil)
         scanButton.title = "停止扫描"
-        statusLabel.stringValue = "正在扫描 \(url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))…"
+        let displayPath = url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        statusLabel.stringValue = hasExisting ? "正在后台更新 \(displayPath)…" : "正在扫描 \(displayPath)…"
 
         let scanner = self.scanner
         let onProgress: @Sendable (SpaceScanProgress) -> Void = { [weak self] progress in
             Task { @MainActor in
                 guard let self, self.isScanning else { return }
-                self.statusLabel.stringValue = "已扫描 \(progress.scannedFiles) 个文件 · \(Format.diskSize(progress.scannedBytes))"
+                let prefix = hasExisting ? "正在更新 · " : ""
+                self.statusLabel.stringValue = "\(prefix)已扫描 \(progress.scannedFiles) 个文件 · \(Format.diskSize(progress.scannedBytes))"
             }
         }
         activeTask = Task { [weak self] in
             let tree = await scanner.scan(rootURL: url, progress: onProgress)
 
             guard let self, !Task.isCancelled else { return }
+            let now = Date()
+            let previousPath = self.currentPath
             self.rootNode = tree
-            self.currentPath = tree.path
+            self.lastScannedAt = now
+            if let previousPath, tree.findNode(at: previousPath) != nil {
+                self.currentPath = previousPath
+            } else {
+                self.currentPath = tree.path
+            }
             self.isScanning = false
             self.treemap.isScanning = false
             self.progressBar.stopAnimation(nil)
@@ -309,12 +403,13 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             if tree.isUnreadable {
                 self.statusLabel.stringValue = "无法读取目录，请检查路径和访问权限后重新扫描"
             } else if tree.skippedCount > 0 {
-                self.statusLabel.stringValue = "跳过 \(tree.skippedCount) 项，请检查访问权限后重新扫描"
+                self.statusLabel.stringValue = "跳过 \(tree.skippedCount) 项 · 更新于 \(Format.snapshotTime(now))"
             } else {
-                self.statusLabel.stringValue = "扫描完成 · 共 \(tree.fileCount) 个文件 · \(Format.diskSize(tree.sizeBytes))"
+                self.statusLabel.stringValue = "扫描完成 · 共 \(tree.fileCount) 个文件 · \(Format.diskSize(tree.sizeBytes)) · 更新于 \(Format.snapshotTime(now))"
             }
             self.refreshVolumeBanner()
             self.publishCurrentNode()
+            self.saveSnapshot(tree: tree, at: now)
         }
     }
 
@@ -426,7 +521,11 @@ final class SpaceLensView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         do {
             try SafeTrash.remove(path: node.path, permanent: false)
             if let rootNode {
-                self.rootNode = rootNode.removing(path: node.path)
+                let updated = rootNode.removing(path: node.path)
+                self.rootNode = updated
+                if let updated {
+                    saveSnapshot(tree: updated, at: lastScannedAt ?? Date())
+                }
             }
             statusLabel.stringValue = "已将「\(node.name)」移至废纸篓（\(Format.diskSize(node.sizeBytes))）"
             refreshVolumeBanner()

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum AgentKind: String, CaseIterable, Sendable, Identifiable {
+public enum AgentKind: String, CaseIterable, Sendable, Identifiable, Codable {
     case claude
     case codex
     case agy
@@ -45,7 +45,7 @@ public enum AgentKind: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
-public enum AgentCheckDimension: String, CaseIterable, Sendable, Identifiable {
+public enum AgentCheckDimension: String, CaseIterable, Sendable, Identifiable, Codable {
     case configHealth
     case diskCleanup
     case runtimeProcess
@@ -72,7 +72,7 @@ public enum AgentCheckDimension: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
-public enum AgentFindingSeverity: Int, Comparable, Sendable, CaseIterable {
+public enum AgentFindingSeverity: Int, Comparable, Sendable, CaseIterable, Codable {
     case critical = 0
     case warning = 1
     case info = 2
@@ -92,7 +92,7 @@ public enum AgentFindingSeverity: Int, Comparable, Sendable, CaseIterable {
     }
 }
 
-public struct AgentFinding: Identifiable, Sendable, Equatable {
+public struct AgentFinding: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let dimension: AgentCheckDimension
     public let severity: AgentFindingSeverity
@@ -120,7 +120,7 @@ public struct AgentFinding: Identifiable, Sendable, Equatable {
     }
 }
 
-public enum AgentStorageSafety: String, Sendable {
+public enum AgentStorageSafety: String, Sendable, Codable {
     case safe
     case caution
 
@@ -132,7 +132,7 @@ public enum AgentStorageSafety: String, Sendable {
     }
 }
 
-public struct AgentStorageItem: Identifiable, Sendable, Equatable {
+public struct AgentStorageItem: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let name: String
     public let description: String
@@ -165,7 +165,7 @@ public struct AgentStorageItem: Identifiable, Sendable, Equatable {
     }
 }
 
-public enum AgentProcessRole: String, Sendable {
+public enum AgentProcessRole: String, Sendable, Codable {
     case cli
     case desktopMain
     case desktopHelper
@@ -181,7 +181,7 @@ public enum AgentProcessRole: String, Sendable {
     }
 }
 
-public struct AgentProcessInfo: Identifiable, Sendable, Equatable {
+public struct AgentProcessInfo: Identifiable, Sendable, Equatable, Codable {
     public var id: Int32 { pid }
     public let pid: Int32
     public let parentPID: Int32
@@ -221,7 +221,7 @@ public struct AgentProcessInfo: Identifiable, Sendable, Equatable {
     }
 }
 
-public enum AgentComponentKind: String, Sendable {
+public enum AgentComponentKind: String, Sendable, Codable {
     case mcpServer
     case hook
     case skill
@@ -241,7 +241,7 @@ public enum AgentComponentKind: String, Sendable {
     }
 }
 
-public enum AgentComponentStatus: String, Sendable {
+public enum AgentComponentStatus: String, Sendable, Codable {
     case healthy
     case warning
     case error
@@ -255,7 +255,7 @@ public enum AgentComponentStatus: String, Sendable {
     }
 }
 
-public struct AgentComponentItem: Identifiable, Sendable, Equatable {
+public struct AgentComponentItem: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let kind: AgentComponentKind
     public let name: String
@@ -283,7 +283,7 @@ public struct AgentComponentItem: Identifiable, Sendable, Equatable {
     }
 }
 
-public struct AgentEnvironmentSummary: Sendable, Equatable {
+public struct AgentEnvironmentSummary: Sendable, Equatable, Codable {
     public let cliInstalled: Bool
     public let cliPath: String?
     public let desktopInstalled: Bool
@@ -312,7 +312,7 @@ public struct AgentEnvironmentSummary: Sendable, Equatable {
     }
 }
 
-public struct AgentInspectionReport: Sendable, Equatable {
+public struct AgentInspectionReport: Sendable, Equatable, Codable {
     public let agent: AgentKind
     public let inspectedAt: Date
     public let environment: AgentEnvironmentSummary

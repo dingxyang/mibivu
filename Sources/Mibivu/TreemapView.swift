@@ -260,7 +260,7 @@ final class TreemapView: NSView {
     }
 
     private func syncTooltip(redrawContent: Bool = false) {
-        guard !isScanning, let hoveredIndex, tiles.indices.contains(hoveredIndex) else {
+        guard let hoveredIndex, tiles.indices.contains(hoveredIndex) else {
             tooltipView.isHidden = true
             return
         }

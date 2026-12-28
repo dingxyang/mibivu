@@ -195,4 +195,66 @@ final class MultiAgentInspectorTests: XCTestCase {
             XCTAssertFalse(finding.title.contains(fakeGoogleKey))
         }
     }
+
+    func testAgentInspectionReportSnapshotRoundTrip() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mibivu-agent-snap-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let timestamp = Date(timeIntervalSince1970: 1_750_000_123)
+        let report = AgentInspectionReport(
+            agent: .claude,
+            inspectedAt: timestamp,
+            environment: AgentEnvironmentSummary(
+                cliInstalled: true,
+                cliPath: "/usr/local/bin/claude",
+                desktopInstalled: false,
+                desktopPath: nil,
+                configDirectoryExists: true,
+                configDirectoryPath: "/Users/test/.claude"
+            ),
+            findings: [
+                AgentFinding(
+                    id: "f-1",
+                    dimension: .configHealth,
+                    severity: .pass,
+                    title: "配置正常",
+                    detail: "JSON 格式有效"
+                )
+            ],
+            storageItems: [
+                AgentStorageItem(
+                    name: "日志",
+                    description: "运行日志",
+                    path: "/Users/test/.claude/logs",
+                    sizeBytes: 2048,
+                    itemCount: 3,
+                    modifiedDate: timestamp,
+                    safety: .safe,
+                    isSelected: true
+                )
+            ],
+            processes: [],
+            components: [
+                AgentComponentItem(
+                    id: "c-1",
+                    kind: .skill,
+                    name: "demo",
+                    source: "~/.claude/skills",
+                    detail: "演示 skill",
+                    status: .healthy,
+                    path: "/Users/test/.claude/skills/demo"
+                )
+            ]
+        )
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(report)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(AgentInspectionReport.self, from: data)
+        XCTAssertEqual(decoded, report)
+    }
 }

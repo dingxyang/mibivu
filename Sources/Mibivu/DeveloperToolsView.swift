@@ -1,9 +1,12 @@
 import AppKit
+import DiskCore
 
 @MainActor
 final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var initialFocus: NSView { table }
 
+    private let snapshotStore = ScanSnapshotStore.shared
+    private let snapshotKey = "developer-tools"
     private let table = NSTableView()
     private let status = label("", size: 12, color: .secondaryLabelColor)
     private var entries: [DeveloperToolEntry] = []
@@ -26,7 +29,16 @@ final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelega
     required init?(coder: NSCoder) { fatalError() }
 
     func activateIfNeeded() {
-        if entries.isEmpty { rescan() }
+        guard entries.isEmpty else { return }
+        if let snapshot = snapshotStore.load([DeveloperToolEntry].self, key: snapshotKey),
+           !snapshot.payload.isEmpty {
+            entries = snapshot.payload
+            table.reloadData()
+            let installedCount = entries.filter { $0.path != "—" }.count
+            status.stringValue = "检测到 \(installedCount) 项安装 · 历史记录（\(Format.snapshotTime(snapshot.updatedAt))）"
+        } else {
+            rescan()
+        }
     }
 
     func cancel() {
@@ -36,15 +48,18 @@ final class DeveloperToolsView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     @objc func rescan() {
         guard scan == nil else { return }
-        status.stringValue = "正在查询版本…"
+        status.stringValue = entries.isEmpty ? "正在查询版本…" : "正在后台刷新版本…"
         let task = Task.detached(priority: .utility) { await DeveloperToolInventory.scan() }
         scan = task
         Task { [weak self] in
             let rows = await task.value
             guard let self, !task.isCancelled else { return }
+            let now = Date()
             entries = rows
             table.reloadData()
-            status.stringValue = "检测到 \(rows.filter { $0.path != "—" }.count) 项安装"
+            let installedCount = rows.filter { $0.path != "—" }.count
+            status.stringValue = "检测到 \(installedCount) 项安装 · 更新于 \(Format.snapshotTime(now))"
+            snapshotStore.saveInBackground(rows, key: snapshotKey, updatedAt: now)
             scan = nil
         }
     }

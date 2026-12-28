@@ -254,4 +254,135 @@ struct DiskCoreTests {
         #expect(baseRelatedNames == ["com.example.studio.plist", "com.example.studio.helper.plist"])
         #expect(ceRelatedNames == ["com.example.studio.ce.plist", "com.example.studio.ce"])
     }
+
+    @Test("ScanSnapshotStore round-trips payloads, rejects invalid keys/versions, and prunes old prefixed files")
+    func scanSnapshotStoreRoundTripAndSafety() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ScanSnapshotStore(directory: dir)
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let apps = [
+            InstalledApp(
+                name: "Demo App",
+                bundleIdentifier: "com.example.demo",
+                version: "2.0.1",
+                bundlePath: "/Applications/Demo App.app",
+                bundleSizeBytes: 120_000_000,
+                relatedFiles: [
+                    AppRelatedFile(
+                        kind: .caches,
+                        name: "com.example.demo",
+                        path: "/Users/test/Library/Caches/com.example.demo",
+                        sizeBytes: 4_096_000,
+                        isSelected: true
+                    )
+                ],
+                modifiedDate: now,
+                isRunning: true,
+                isSystemApp: false
+            )
+        ]
+
+        try store.save(apps, key: "app-manager", updatedAt: now)
+        let loaded = try #require(store.load([InstalledApp].self, key: "app-manager"))
+        #expect(loaded.payload == apps)
+        #expect(loaded.updatedAt == now)
+
+        // Schema mismatch returns nil
+        #expect(store.load([InstalledApp].self, key: "app-manager", schemaVersion: 2) == nil)
+
+        // Path traversal keys are ignored
+        try store.save(apps, key: "../escape", updatedAt: now)
+        #expect(store.load([InstalledApp].self, key: "../escape") == nil)
+
+        // Corrupted JSON returns nil
+        try Data("{broken".utf8).write(to: dir.appendingPathComponent("corrupt.json"))
+        #expect(store.load([InstalledApp].self, key: "corrupt") == nil)
+
+        // Prune keeps latest N files with matching prefix
+        for index in 0..<5 {
+            let key = "space-lens-item-\(index)"
+            try store.save(index, key: key, updatedAt: now.addingTimeInterval(Double(index)))
+            let url = dir.appendingPathComponent("\(key).json")
+            try FileManager.default.setAttributes(
+                [.modificationDate: now.addingTimeInterval(Double(index * 10))],
+                ofItemAtPath: url.path
+            )
+        }
+        store.pruneSnapshots(withPrefix: "space-lens-", keepLatest: 2)
+        #expect(store.load(Int.self, key: "space-lens-item-4")?.payload == 4)
+        #expect(store.load(Int.self, key: "space-lens-item-3")?.payload == 3)
+        #expect(store.load(Int.self, key: "space-lens-item-0") == nil)
+        #expect(store.load([InstalledApp].self, key: "app-manager") != nil)
+    }
+
+    @Test("SpaceNode prunedForSnapshot preserves size, file count, and skipped counts across depth and child limits")
+    func spaceNodePrunedForSnapshotPreservesTotals() throws {
+        let deepLeaf = SpaceNode(
+            name: "deep.bin",
+            path: "/root/a/b/deep.bin",
+            sizeBytes: 500,
+            isDirectory: false,
+            fileCount: 1
+        )
+        let unreadableLeaf = SpaceNode(
+            name: "locked",
+            path: "/root/a/b/locked",
+            sizeBytes: 0,
+            isDirectory: true,
+            fileCount: 0,
+            skippedCount: 2
+        )
+        let dirB = SpaceNode(
+            name: "b",
+            path: "/root/a/b",
+            sizeBytes: 500,
+            isDirectory: true,
+            fileCount: 1,
+            children: [deepLeaf, unreadableLeaf]
+        )
+        let dirA = SpaceNode(
+            name: "a",
+            path: "/root/a",
+            sizeBytes: 500,
+            isDirectory: true,
+            fileCount: 1,
+            children: [dirB]
+        )
+        let extra = SpaceNode(
+            name: "extra",
+            path: "/root/extra",
+            sizeBytes: 200,
+            isDirectory: true,
+            fileCount: 1,
+            skippedCount: 3
+        )
+        let root = SpaceNode(
+            name: "root",
+            path: "/root",
+            sizeBytes: 700,
+            isDirectory: true,
+            fileCount: 2,
+            children: [dirA, extra]
+        )
+
+        let pruned = root.prunedForSnapshot(maxDepth: 1, maxChildrenPerDirectory: 1)
+        #expect(pruned.sizeBytes == root.sizeBytes)
+        #expect(pruned.fileCount == root.fileCount)
+        #expect(pruned.skippedCount == root.skippedCount)
+        #expect(pruned.children.count == 1)
+        #expect(pruned.children[0].children.isEmpty)
+        #expect(pruned.children[0].skippedCount == dirA.skippedCount)
+
+        // Ensure JSON round-trip preserves exact fields
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ScanSnapshotStore(directory: dir)
+        let key = ScanSnapshotStore.spaceLensKey(for: root.path)
+        try store.save(pruned, key: key)
+        let decoded = try #require(store.load(SpaceNode.self, key: key))
+        #expect(decoded.payload == pruned)
+    }
 }

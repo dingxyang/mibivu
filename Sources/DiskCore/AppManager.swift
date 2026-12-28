@@ -1,6 +1,6 @@
 import Foundation
 
-public enum AppRelatedFileKind: String, Sendable, CaseIterable {
+public enum AppRelatedFileKind: String, Sendable, CaseIterable, Codable {
     case bundle
     case appSupport
     case caches
@@ -33,7 +33,7 @@ public enum AppRelatedFileKind: String, Sendable, CaseIterable {
     }
 }
 
-public struct AppRelatedFile: Identifiable, Sendable, Equatable {
+public struct AppRelatedFile: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let kind: AppRelatedFileKind
     public let name: String
@@ -51,7 +51,7 @@ public struct AppRelatedFile: Identifiable, Sendable, Equatable {
     }
 }
 
-public struct InstalledApp: Identifiable, Sendable, Equatable {
+public struct InstalledApp: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let name: String
     public let bundleIdentifier: String
@@ -60,7 +60,7 @@ public struct InstalledApp: Identifiable, Sendable, Equatable {
     public let bundleSizeBytes: UInt64
     public var relatedFiles: [AppRelatedFile]
     public let modifiedDate: Date?
-    public let isRunning: Bool
+    public var isRunning: Bool
     public let isSystemApp: Bool
 
     public var relatedSizeBytes: UInt64 {

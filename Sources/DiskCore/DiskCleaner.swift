@@ -1,6 +1,6 @@
 import Foundation
 
-public enum CleanupSafety: String, Sendable {
+public enum CleanupSafety: String, Sendable, Codable {
     case safe
     case caution
 
@@ -12,7 +12,7 @@ public enum CleanupSafety: String, Sendable {
     }
 }
 
-public enum CleanupCategory: String, CaseIterable, Sendable, Identifiable {
+public enum CleanupCategory: String, CaseIterable, Sendable, Identifiable, Codable {
     case userCaches
     case appLogs
     case browserCaches
@@ -70,7 +70,7 @@ public enum CleanupCategory: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
-public struct CleanupItem: Identifiable, Sendable, Equatable {
+public struct CleanupItem: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let name: String
     public let path: String
@@ -103,7 +103,7 @@ public struct CleanupItem: Identifiable, Sendable, Equatable {
     }
 }
 
-public struct CleanupCategoryResult: Identifiable, Sendable, Equatable {
+public struct CleanupCategoryResult: Identifiable, Sendable, Equatable, Codable {
     public var id: CleanupCategory { category }
     public let category: CleanupCategory
     public var items: [CleanupItem]

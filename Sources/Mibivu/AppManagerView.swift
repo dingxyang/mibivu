@@ -15,10 +15,13 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     }
 
     private let manager = AppManager()
+    private let snapshotStore = ScanSnapshotStore.shared
+    private let snapshotKey = "app-manager"
     private var allApps: [InstalledApp] = []
     private var filteredApps: [InstalledApp] = []
     private var selectedAppID: String?
     private var sortMode: SortMode = .totalSize
+    private var lastScannedAt: Date?
     private var hasScannedOnce = false
     private var isBusy = false
     private var activeTask: Task<Void, Never>?
@@ -56,7 +59,11 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     func activateIfNeeded() {
         if !hasScannedOnce && !isBusy {
-            startScan()
+            if !loadCachedSnapshot() {
+                startScan()
+            }
+        } else if !isBusy && !allApps.isEmpty {
+            refreshRunningStates()
         }
     }
 
@@ -247,6 +254,56 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         ratio.isActive = true
     }
 
+    private func currentRunningBundleIDs() -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.compactMap(\.bundleIdentifier))
+    }
+
+    private func loadCachedSnapshot() -> Bool {
+        guard let snapshot = snapshotStore.load([InstalledApp].self, key: snapshotKey),
+              !snapshot.payload.isEmpty else {
+            return false
+        }
+        let runningIDs = currentRunningBundleIDs()
+        allApps = snapshot.payload.map { app in
+            var updated = app
+            updated.isRunning = !app.bundleIdentifier.isEmpty && runningIDs.contains(app.bundleIdentifier)
+            return updated
+        }
+        lastScannedAt = snapshot.updatedAt
+        hasScannedOnce = true
+        scanButton.title = "重新扫描"
+        statusLabel.stringValue = "共 \(allApps.count) 个应用 · 历史记录（\(Format.snapshotTime(snapshot.updatedAt))）"
+        applyFilterAndSort()
+        if selectedAppID == nil, let first = filteredApps.first {
+            selectedAppID = first.id
+            appTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        }
+        updateCards()
+        updateInspector()
+        return true
+    }
+
+    private func refreshRunningStates() {
+        let runningIDs = currentRunningBundleIDs()
+        var changed = false
+        for idx in allApps.indices {
+            let live = !allApps[idx].bundleIdentifier.isEmpty && runningIDs.contains(allApps[idx].bundleIdentifier)
+            if allApps[idx].isRunning != live {
+                allApps[idx].isRunning = live
+                changed = true
+            }
+        }
+        if changed {
+            applyFilterAndSort()
+            updateCards()
+            updateInspector()
+        }
+    }
+
+    private func saveSnapshot(at date: Date) {
+        snapshotStore.saveInBackground(allApps, key: snapshotKey, updatedAt: date)
+    }
+
     @objc private func handleScan() {
         startScan()
     }
@@ -258,15 +315,18 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         scanButton.isEnabled = false
         progressBar.isHidden = false
         progressBar.startAnimation(nil)
-        statusLabel.stringValue = "正在扫描已安装应用…"
+        let hasExisting = !allApps.isEmpty
+        statusLabel.stringValue = hasExisting ? "正在后台更新应用数据…" : "正在扫描已安装应用…"
+        updateInspector()
 
-        let runningIDs = Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.compactMap(\.bundleIdentifier))
+        let runningIDs = currentRunningBundleIDs()
         let manager = self.manager
         let onProgress: @Sendable (Int, Int, String) -> Void = { [weak self] current, total, name in
             if current == 1 || current == total || current % 5 == 0 {
                 Task { @MainActor in
                     guard let self, self.isBusy else { return }
-                    self.statusLabel.stringValue = "正在分析 (\(current)/\(total))：\(name)"
+                    let verb = hasExisting ? "正在更新" : "正在分析"
+                    self.statusLabel.stringValue = "\(verb) (\(current)/\(total))：\(name)"
                 }
             }
         }
@@ -275,19 +335,23 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             let scanned = await manager.scanInstalledApps(runningBundleIDs: runningIDs, progress: onProgress)
 
             guard let self, !Task.isCancelled else { return }
+            let now = Date()
             self.allApps = scanned
+            self.lastScannedAt = now
             self.isBusy = false
             self.scanButton.isEnabled = true
+            self.scanButton.title = "重新扫描"
             self.progressBar.stopAnimation(nil)
             self.progressBar.isHidden = true
-            self.statusLabel.stringValue = "已扫描 \(scanned.count) 个应用"
+            self.statusLabel.stringValue = "已扫描 \(scanned.count) 个应用 · 更新于 \(Format.snapshotTime(now))"
             self.applyFilterAndSort()
-            if self.selectedAppID == nil, let first = self.filteredApps.first {
+            if self.selectedApp == nil, let first = self.filteredApps.first {
                 self.selectedAppID = first.id
                 self.appTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             }
             self.updateCards()
             self.updateInspector()
+            self.saveSnapshot(at: now)
         }
     }
 
@@ -406,6 +470,7 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         applyFilterAndSort()
         updateCards()
         updateInspector()
+        saveSnapshot(at: lastScannedAt ?? Date())
         onDiskChanged?()
     }
 
@@ -460,6 +525,7 @@ final class AppManagerView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         applyFilterAndSort()
         updateCards()
         updateInspector()
+        saveSnapshot(at: lastScannedAt ?? Date())
         onDiskChanged?()
     }
 

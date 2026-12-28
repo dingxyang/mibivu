@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SpaceNode: Identifiable, Sendable, Equatable {
+public struct SpaceNode: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let name: String
     public let path: String
@@ -109,6 +109,43 @@ public struct SpaceNode: Identifiable, Sendable, Equatable {
             fileCount: newCount,
             fileExtension: fileExtension,
             children: sorted
+        )
+    }
+
+    /// Returns a size-preserving pruned copy suitable for fast disk snapshot persistence.
+    public func prunedForSnapshot(maxDepth: Int = 5, maxChildrenPerDirectory: Int = 120) -> SpaceNode {
+        pruned(depth: 0, maxDepth: maxDepth, maxChildrenPerDirectory: maxChildrenPerDirectory)
+    }
+
+    private func pruned(depth: Int, maxDepth: Int, maxChildrenPerDirectory: Int) -> SpaceNode {
+        guard isDirectory, !children.isEmpty else { return self }
+        if depth >= maxDepth {
+            return SpaceNode(
+                name: name,
+                path: path,
+                sizeBytes: sizeBytes,
+                isDirectory: isDirectory,
+                fileCount: fileCount,
+                fileExtension: fileExtension,
+                children: [],
+                skippedCount: skippedCount
+            )
+        }
+        let limited = maxChildrenPerDirectory > 0 ? Array(children.prefix(maxChildrenPerDirectory)) : children
+        let prunedChildren = limited.map {
+            $0.pruned(depth: depth + 1, maxDepth: maxDepth, maxChildrenPerDirectory: maxChildrenPerDirectory)
+        }
+        let keptSkipped = prunedChildren.reduce(0) { $0 + $1.skippedCount }
+        let ownSkipped = max(0, skippedCount - keptSkipped)
+        return SpaceNode(
+            name: name,
+            path: path,
+            sizeBytes: sizeBytes,
+            isDirectory: isDirectory,
+            fileCount: fileCount,
+            fileExtension: fileExtension,
+            children: prunedChildren,
+            skippedCount: ownSkipped
         )
     }
 }

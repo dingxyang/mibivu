@@ -8,8 +8,11 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     var onDiskChanged: (() -> Void)?
 
     private let cleaner = DiskCleaner()
+    private let snapshotStore = ScanSnapshotStore.shared
+    private let snapshotKey = "disk-cleaner"
     private var categories: [CleanupCategoryResult] = []
     private var selectedCategoryIndex: Int = 0
+    private var lastScannedAt: Date?
     private var hasScannedOnce = false
     private var isBusy = false
     private var activeTask: Task<Void, Never>?
@@ -43,7 +46,9 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     func activateIfNeeded() {
         refreshDiskCard()
         if !hasScannedOnce && !isBusy {
-            startScan()
+            if !loadCachedSnapshot() {
+                startScan()
+            }
         }
     }
 
@@ -244,6 +249,34 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         }
     }
 
+    private func loadCachedSnapshot() -> Bool {
+        guard let snapshot = snapshotStore.load([CleanupCategoryResult].self, key: snapshotKey),
+              !snapshot.payload.isEmpty else {
+            return false
+        }
+        categories = snapshot.payload
+        lastScannedAt = snapshot.updatedAt
+        hasScannedOnce = true
+        if let firstNonEmpty = categories.firstIndex(where: { !$0.items.isEmpty }) {
+            selectedCategoryIndex = firstNonEmpty
+        } else {
+            selectedCategoryIndex = 0
+        }
+        let total = categories.reduce(0 as UInt64) { $0 &+ $1.totalBytes }
+        statusLabel.stringValue = "历史记录（\(Format.snapshotTime(snapshot.updatedAt))）· 共 \(Format.diskSize(total)) 可清理空间"
+        categoryTable.reloadData()
+        if categories.indices.contains(selectedCategoryIndex) {
+            categoryTable.selectRowIndexes(IndexSet(integer: selectedCategoryIndex), byExtendingSelection: false)
+        }
+        itemTable.reloadData()
+        updateSummary()
+        return true
+    }
+
+    private func saveSnapshot(at date: Date) {
+        snapshotStore.saveInBackground(categories, key: snapshotKey, updatedAt: date)
+    }
+
     @objc private func handleScan() {
         startScan()
     }
@@ -252,9 +285,11 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         activeTask?.cancel()
         isBusy = true
         hasScannedOnce = true
+        let previousCategory = categories.indices.contains(selectedCategoryIndex) ? categories[selectedCategoryIndex].category : nil
+        let hasExisting = !categories.isEmpty
         progressBar.isHidden = false
         progressBar.startAnimation(nil)
-        statusLabel.stringValue = "正在扫描磁盘可清理空间…"
+        statusLabel.stringValue = hasExisting ? "正在后台更新磁盘可清理空间…" : "正在扫描磁盘可清理空间…"
         updateSummary()
 
         let cleaner = self.cleaner
@@ -268,8 +303,13 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             let scanned = await cleaner.scan(progress: onProgress)
 
             guard let self, !Task.isCancelled else { return }
+            let now = Date()
             self.categories = scanned
-            if let firstNonEmpty = scanned.firstIndex(where: { !$0.items.isEmpty }) {
+            self.lastScannedAt = now
+            if let previousCategory,
+               let preservedIdx = scanned.firstIndex(where: { $0.category == previousCategory }) {
+                self.selectedCategoryIndex = preservedIdx
+            } else if let firstNonEmpty = scanned.firstIndex(where: { !$0.items.isEmpty }) {
                 self.selectedCategoryIndex = firstNonEmpty
             } else {
                 self.selectedCategoryIndex = 0
@@ -278,7 +318,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             self.progressBar.stopAnimation(nil)
             self.progressBar.isHidden = true
             let total = scanned.reduce(0 as UInt64) { $0 &+ $1.totalBytes }
-            self.statusLabel.stringValue = "扫描完成 · 共发现 \(Format.diskSize(total)) 可清理空间"
+            self.statusLabel.stringValue = "扫描完成 · 共发现 \(Format.diskSize(total)) 可清理空间 · 更新于 \(Format.snapshotTime(now))"
             self.refreshDiskCard()
             self.categoryTable.reloadData()
             if self.categories.indices.contains(self.selectedCategoryIndex) {
@@ -286,6 +326,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             }
             self.itemTable.reloadData()
             self.updateSummary()
+            self.saveSnapshot(at: now)
         }
     }
 
@@ -360,6 +401,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             self.categoryTable.reloadData()
             self.itemTable.reloadData()
             self.updateSummary()
+            self.saveSnapshot(at: self.lastScannedAt ?? Date())
             self.onDiskChanged?()
         }
     }

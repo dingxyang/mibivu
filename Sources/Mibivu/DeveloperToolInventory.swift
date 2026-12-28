@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-struct DeveloperToolEntry: Sendable {
+struct DeveloperToolEntry: Sendable, Equatable, Codable {
     let name: String
     let version: String
     let relationship: String
