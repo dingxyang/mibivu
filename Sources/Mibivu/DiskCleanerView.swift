@@ -14,8 +14,13 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     private var selectedCategoryIndex: Int = 0
     private var lastScannedAt: Date?
     private var hasScannedOnce = false
+    private var isShowingCachedSnapshot = false
     private var isBusy = false
     private var activeTask: Task<Void, Never>?
+
+    private var canEditSelection: Bool {
+        !isBusy && !isShowingCachedSnapshot
+    }
 
     private let scanButton = NSButton()
     private let cleanButton = NSButton()
@@ -220,24 +225,39 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         }
     }
 
+    private func reloadTablesPreservingCategorySelection() {
+        categoryTable.reloadData()
+        if categories.indices.contains(selectedCategoryIndex) {
+            categoryTable.selectRowIndexes(IndexSet(integer: selectedCategoryIndex), byExtendingSelection: false)
+        }
+        itemTable.reloadData()
+    }
+
     private func updateSummary() {
         let totalBytes = categories.reduce(0 as UInt64) { $0 &+ $1.totalBytes }
         let selectedBytes = categories.reduce(0 as UInt64) { $0 &+ $1.selectedBytes }
         let selectedCount = categories.reduce(0) { $0 + $1.selectedCount }
         let nonEmptyCats = categories.filter { !$0.items.isEmpty }.count
+        let allowEdit = canEditSelection
 
         totalCard.valueLabel.stringValue = Format.diskSize(totalBytes)
         totalCard.detailLabel.stringValue = "\(nonEmptyCats) 个分类有可清理项"
         selectedCard.valueLabel.stringValue = Format.diskSize(selectedBytes)
-        selectedCard.detailLabel.stringValue = selectedBytes > 0 ? "所选项目大小" : "请勾选要清理的项目"
+        if isShowingCachedSnapshot {
+            selectedCard.detailLabel.stringValue = isBusy ? "正在重新扫描…" : "需重新扫描后再选择清理"
+        } else {
+            selectedCard.detailLabel.stringValue = selectedBytes > 0 ? "所选项目大小" : "请勾选要清理的项目"
+        }
         itemCountCard.valueLabel.stringValue = "\(selectedCount) 项"
+        itemCountCard.detailLabel.stringValue = isShowingCachedSnapshot ? "历史结果仅预览，重新扫描后可清理" : "默认仅移至废纸篓"
 
-        cleanButton.isEnabled = !isBusy && selectedCount > 0
-        cleanButton.title = selectedCount > 0 ? "清理已选 (\(Format.diskSize(selectedBytes)))" : "一键清理"
+        cleanButton.isEnabled = allowEdit && selectedCount > 0
+        cleanButton.title = (!isShowingCachedSnapshot && selectedCount > 0) ? "清理已选 (\(Format.diskSize(selectedBytes)))" : "一键清理"
+        cleanButton.toolTip = isShowingCachedSnapshot ? "当前显示历史扫描记录，请先点击「重新扫描」后再清理" : nil
         scanButton.isEnabled = !isBusy
         scanButton.title = hasScannedOnce ? "重新扫描" : "开始扫描"
-        selectSafeButton.isEnabled = !isBusy && !categories.isEmpty
-        clearChecksButton.isEnabled = !isBusy && selectedCount > 0
+        selectSafeButton.isEnabled = allowEdit && !categories.isEmpty
+        clearChecksButton.isEnabled = allowEdit && selectedCount > 0
 
         if categories.indices.contains(selectedCategoryIndex) {
             let cat = categories[selectedCategoryIndex]
@@ -254,27 +274,24 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
               !snapshot.payload.isEmpty else {
             return false
         }
-        categories = snapshot.payload
+        categories = snapshot.payload.clearingSelections()
         lastScannedAt = snapshot.updatedAt
         hasScannedOnce = true
+        isShowingCachedSnapshot = true
         if let firstNonEmpty = categories.firstIndex(where: { !$0.items.isEmpty }) {
             selectedCategoryIndex = firstNonEmpty
         } else {
             selectedCategoryIndex = 0
         }
         let total = categories.reduce(0 as UInt64) { $0 &+ $1.totalBytes }
-        statusLabel.stringValue = "历史记录（\(Format.snapshotTime(snapshot.updatedAt))）· 共 \(Format.diskSize(total)) 可清理空间"
-        categoryTable.reloadData()
-        if categories.indices.contains(selectedCategoryIndex) {
-            categoryTable.selectRowIndexes(IndexSet(integer: selectedCategoryIndex), byExtendingSelection: false)
-        }
-        itemTable.reloadData()
+        statusLabel.stringValue = "历史记录（\(Format.snapshotTime(snapshot.updatedAt))）· 共 \(Format.diskSize(total)) 可清理空间 · 重新扫描后可清理"
+        reloadTablesPreservingCategorySelection()
         updateSummary()
         return true
     }
 
     private func saveSnapshot(at date: Date) {
-        snapshotStore.saveInBackground(categories, key: snapshotKey, updatedAt: date)
+        snapshotStore.saveInBackground(categories.clearingSelections(), key: snapshotKey, updatedAt: date)
     }
 
     @objc private func handleScan() {
@@ -290,6 +307,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         progressBar.isHidden = false
         progressBar.startAnimation(nil)
         statusLabel.stringValue = hasExisting ? "正在后台更新磁盘可清理空间…" : "正在扫描磁盘可清理空间…"
+        reloadTablesPreservingCategorySelection()
         updateSummary()
 
         let cleaner = self.cleaner
@@ -306,6 +324,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             let now = Date()
             self.categories = scanned
             self.lastScannedAt = now
+            self.isShowingCachedSnapshot = false
             if let previousCategory,
                let preservedIdx = scanned.firstIndex(where: { $0.category == previousCategory }) {
                 self.selectedCategoryIndex = preservedIdx
@@ -320,17 +339,14 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             let total = scanned.reduce(0 as UInt64) { $0 &+ $1.totalBytes }
             self.statusLabel.stringValue = "扫描完成 · 共发现 \(Format.diskSize(total)) 可清理空间 · 更新于 \(Format.snapshotTime(now))"
             self.refreshDiskCard()
-            self.categoryTable.reloadData()
-            if self.categories.indices.contains(self.selectedCategoryIndex) {
-                self.categoryTable.selectRowIndexes(IndexSet(integer: self.selectedCategoryIndex), byExtendingSelection: false)
-            }
-            self.itemTable.reloadData()
+            self.reloadTablesPreservingCategorySelection()
             self.updateSummary()
             self.saveSnapshot(at: now)
         }
     }
 
     @objc private func handleClean() {
+        guard canEditSelection else { return }
         let selectedItems = categories.flatMap { $0.items.filter(\.isSelected) }
         guard !selectedItems.isEmpty else { return }
 
@@ -357,7 +373,8 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
             Task { @MainActor in
-                self?.performClean(items: selectedItems)
+                guard let self, self.canEditSelection else { return }
+                self.performClean(items: selectedItems)
             }
         }
     }
@@ -367,6 +384,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         progressBar.isHidden = false
         progressBar.startAnimation(nil)
         statusLabel.stringValue = "正在清理选中项目…"
+        reloadTablesPreservingCategorySelection()
         updateSummary()
 
         let cleaner = self.cleaner
@@ -427,29 +445,30 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     }
 
     @objc private func selectSafeOnly() {
+        guard canEditSelection else { return }
         for i in categories.indices {
             let isSafe = categories[i].category.safety == .safe
             for j in categories[i].items.indices {
                 categories[i].items[j].isSelected = isSafe
             }
         }
-        categoryTable.reloadData()
-        itemTable.reloadData()
+        reloadTablesPreservingCategorySelection()
         updateSummary()
     }
 
     @objc private func clearAllChecks() {
+        guard canEditSelection else { return }
         for i in categories.indices {
             for j in categories[i].items.indices {
                 categories[i].items[j].isSelected = false
             }
         }
-        categoryTable.reloadData()
-        itemTable.reloadData()
+        reloadTablesPreservingCategorySelection()
         updateSummary()
     }
 
     @objc private func toggleCategoryCheck(_ sender: NSButton) {
+        guard canEditSelection else { return }
         let index = sender.tag
         guard categories.indices.contains(index) else { return }
         let selected = sender.state == .on
@@ -457,6 +476,9 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             categories[index].items[j].isSelected = selected
         }
         categoryTable.reloadData()
+        if categories.indices.contains(selectedCategoryIndex) {
+            categoryTable.selectRowIndexes(IndexSet(integer: selectedCategoryIndex), byExtendingSelection: false)
+        }
         if index == selectedCategoryIndex {
             itemTable.reloadData()
         }
@@ -464,11 +486,15 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     }
 
     @objc private func toggleItemCheck(_ sender: NSButton) {
+        guard canEditSelection else { return }
         let row = sender.tag
         guard categories.indices.contains(selectedCategoryIndex),
               categories[selectedCategoryIndex].items.indices.contains(row) else { return }
         categories[selectedCategoryIndex].items[row].isSelected = sender.state == .on
         categoryTable.reloadData()
+        if categories.indices.contains(selectedCategoryIndex) {
+            categoryTable.selectRowIndexes(IndexSet(integer: selectedCategoryIndex), byExtendingSelection: false)
+        }
         updateSummary()
     }
 
@@ -508,7 +534,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 let cb = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleCategoryCheck(_:)))
                 cb.tag = row
                 cb.controlSize = .small
-                cb.isEnabled = !isBusy && !cat.items.isEmpty
+                cb.isEnabled = canEditSelection && !cat.items.isEmpty
                 if cat.items.isEmpty || cat.selectedCount == 0 {
                     cb.state = .off
                 } else if cat.selectedCount == cat.items.count {
@@ -546,7 +572,7 @@ final class DiskCleanerView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             cb.tag = row
             cb.controlSize = .small
             cb.state = item.isSelected ? .on : .off
-            cb.isEnabled = !isBusy
+            cb.isEnabled = canEditSelection
             return centeredCell(cb, centerX: true)
         case "name":
             let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: item.path))

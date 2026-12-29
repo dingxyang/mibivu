@@ -47,13 +47,23 @@ struct DiskCoreTests {
         let byCategory = Dictionary(uniqueKeysWithValues: categories.map { ($0.category, $0) })
 
         #expect(byCategory[.userCaches]?.items.map(\.name) == ["com.example.demo"])
+        #expect(byCategory[.userCaches]?.items.first?.isSelected == true)
         #expect(byCategory[.appLogs]?.items.map(\.name) == ["DemoApp"])
+        #expect(byCategory[.appLogs]?.items.first?.isSelected == true)
         #expect(byCategory[.browserCaches]?.items.count == 1)
+        #expect(byCategory[.browserCaches]?.items.first?.isSelected == true)
         #expect(byCategory[.developerCaches]?.items.count == 1)
+        #expect(byCategory[.developerCaches]?.items.first?.isSelected == false)
         #expect(byCategory[.trash]?.items.map(\.name) == ["old-file.txt"])
         #expect(byCategory[.trash]?.items.first?.permanentDelete == true)
+        #expect(byCategory[.trash]?.items.first?.isSelected == false)
         #expect(byCategory[.largeDownloads]?.items.map(\.name) == ["Installer.dmg"])
         #expect(byCategory[.largeDownloads]?.items.first?.isSelected == false)
+
+        #expect(CleanupCategory.trash.defaultSelected == false)
+        for category in CleanupCategory.allCases {
+            #expect(category.defaultSelected == (category.safety == .safe))
+        }
 
         // Clean only the trash item (permanent delete inside temp dir so it does not pollute real user Trash)
         let trashItems = byCategory[.trash]?.items ?? []
@@ -384,5 +394,74 @@ struct DiskCoreTests {
         try store.save(pruned, key: key)
         let decoded = try #require(store.load(SpaceNode.self, key: key))
         #expect(decoded.payload == pruned)
+    }
+
+    @Test("DiskCleaner snapshots clear item selections without losing metadata")
+    func diskCleanerSnapshotClearingSelections() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ScanSnapshotStore(directory: dir)
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let cacheItem = CleanupItem(
+            name: "com.example.cache",
+            path: "/Users/test/Library/Caches/com.example.cache",
+            sizeBytes: 4_096,
+            itemCount: 3,
+            category: .userCaches,
+            modifiedDate: now,
+            permanentDelete: false,
+            isSelected: true
+        )
+        let trashItem = CleanupItem(
+            name: "old-archive.zip",
+            path: "/Users/test/.Trash/old-archive.zip",
+            sizeBytes: 8_192,
+            itemCount: 1,
+            category: .trash,
+            modifiedDate: now.addingTimeInterval(-60),
+            permanentDelete: true,
+            isSelected: true
+        )
+        let legacyResults = [
+            CleanupCategoryResult(category: .userCaches, items: [cacheItem]),
+            CleanupCategoryResult(category: .trash, items: [trashItem])
+        ]
+
+        // Simulate loading a legacy snapshot that still has selections enabled.
+        try store.save(legacyResults, key: "disk-cleaner", updatedAt: now)
+        let loadedLegacy = try #require(store.load([CleanupCategoryResult].self, key: "disk-cleaner"))
+        let restored = loadedLegacy.payload.clearingSelections()
+
+        #expect(restored.count == 2)
+        for result in restored {
+            #expect(result.selectedCount == 0)
+            #expect(result.selectedBytes == 0)
+            #expect(result.items.allSatisfy { !$0.isSelected })
+        }
+
+        let restoredCache = try #require(restored[0].items.first)
+        #expect(restoredCache.name == cacheItem.name)
+        #expect(restoredCache.path == cacheItem.path)
+        #expect(restoredCache.sizeBytes == cacheItem.sizeBytes)
+        #expect(restoredCache.itemCount == cacheItem.itemCount)
+        #expect(restoredCache.category == cacheItem.category)
+        #expect(restoredCache.modifiedDate == cacheItem.modifiedDate)
+        #expect(restoredCache.permanentDelete == false)
+
+        let restoredTrash = try #require(restored[1].items.first)
+        #expect(restoredTrash.name == trashItem.name)
+        #expect(restoredTrash.path == trashItem.path)
+        #expect(restoredTrash.sizeBytes == trashItem.sizeBytes)
+        #expect(restoredTrash.itemCount == trashItem.itemCount)
+        #expect(restoredTrash.category == trashItem.category)
+        #expect(restoredTrash.modifiedDate == trashItem.modifiedDate)
+        #expect(restoredTrash.permanentDelete == true)
+
+        // Saving cleared results round-trips with every item unselected.
+        try store.save(legacyResults.clearingSelections(), key: "disk-cleaner", updatedAt: now)
+        let reloaded = try #require(store.load([CleanupCategoryResult].self, key: "disk-cleaner"))
+        #expect(reloaded.payload.allSatisfy { $0.selectedCount == 0 && $0.selectedBytes == 0 })
     }
 }

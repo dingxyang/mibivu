@@ -39,7 +39,7 @@ public enum CleanupCategory: String, CaseIterable, Sendable, Identifiable, Codab
         case .appLogs: "应用运行日志与诊断崩溃报告，清理不影响应用功能"
         case .browserCaches: "主流浏览器本地网页缓存，不影响书签、历史与密码"
         case .developerCaches: "Xcode DerivedData、SwiftPM、Homebrew、npm 等构建缓存"
-        case .trash: "已移入废纸篓的文件（清理时将永久删除）"
+        case .trash: "已移入废纸篓的文件，默认不勾选（清理时将永久删除）"
         case .largeDownloads: "下载目录中的 .dmg/.pkg 安装包或大于 100 MB 的文件，默认不勾选"
         }
     }
@@ -64,8 +64,8 @@ public enum CleanupCategory: String, CaseIterable, Sendable, Identifiable, Codab
 
     public var defaultSelected: Bool {
         switch self {
-        case .userCaches, .appLogs, .browserCaches, .trash: true
-        case .developerCaches, .largeDownloads: false
+        case .userCaches, .appLogs, .browserCaches: true
+        case .developerCaches, .trash, .largeDownloads: false
         }
     }
 }
@@ -123,6 +123,27 @@ public struct CleanupCategoryResult: Identifiable, Sendable, Equatable, Codable 
     public init(category: CleanupCategory, items: [CleanupItem]) {
         self.category = category
         self.items = items
+    }
+}
+
+public extension CleanupCategoryResult {
+    /// Returns a copy with all item selections cleared (used when saving or restoring cached scan snapshots).
+    func clearingSelections() -> CleanupCategoryResult {
+        CleanupCategoryResult(
+            category: category,
+            items: items.map { item in
+                var copy = item
+                copy.isSelected = false
+                return copy
+            }
+        )
+    }
+}
+
+public extension Array where Element == CleanupCategoryResult {
+    /// Returns a copy with every item's selection state cleared so cached snapshots never restore stale checkmarks.
+    func clearingSelections() -> [CleanupCategoryResult] {
+        map { $0.clearingSelections() }
     }
 }
 
